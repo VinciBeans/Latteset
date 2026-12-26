@@ -7,18 +7,98 @@ name: CI
 # 阶段②起不再有单独的 `build-windows-tectonic-lib` 档：内嵌档就是默认档（D5）。
 # 仓库真源：**GitHub 为 truth、Gitee 为镜像**（见 .github/workflows/sync-gitee.yml 与 docs/README.md）；
 # 早前这里写的"origin 是 Gitee"已过期（2026-09 审计核对 `git remote -v`）。
+#
+# 2026-12 分层跳过 + 去冗余（详见 CONTRIBUTING.md「CI 分层运行」）：
+#   - `changes` job 按 PR 改动文件决定档位：纯文档 ⇒ 两个 job 都跳过；纯前端 ⇒ 只跑 Linux
+#     （Linux 档已含 vite build 验证前端可构建性；NSIS 冒烟对纯前端改动边际价值低）；
+#     引擎/依赖/构建链/未识别文件 ⇒ 全量（fail-safe）。
+#   - 移除 `push: branches: [master]` 触发：PR CI 已验证同一代码树，合并后重跑纯冗余；
+#     上游漂移（如 2026-12 GitLab 归档格式变更）由每周定时巡检 + 手动 workflow_dispatch 兜底。
+#   - concurrency：同分支新推送自动取消进行中的旧 run，避免排队白跑。
+#   - ⚠ 现行 ruleset 未配置 required status checks，跳过的 job 不会阻塞合并；将来若把 CI 设为
+#     必过项，需补一个 always() 汇总 job 作为必过检查名（skipped 的必过检查会阻塞合并）。
 on:
+  # push 只保留 tag（发布验证）；master 合入由 PR CI 验证，不再在合并后重复全量。
   push:
-    branches: [master]
     # 版本 tag 与 push 走同一套档（已没有"只在 tag/手动跑的库形态发布档"）。
     tags: ['v*']
   pull_request:
     branches: [master]
+  schedule:
+    # 每周巡检（周一 02:00 北京时间 = 18:00 UTC）：全量跑一次，兜底上游依赖/环境漂移。
+    - cron: '0 18 * * 1'
   workflow_dispatch:
 
+# 同分支/PR 有新推送 ⇒ 取消进行中的旧 run。master push 触发已移除，只剩 PR 与罕见的 tag 推送，无误取消风险。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  changes:
+    name: Detect changed scope
+    runs-on: ubuntu-latest
+    outputs:
+      run_linux: ${{ steps.filter.outputs.run_linux }}
+      run_windows: ${{ steps.filter.outputs.run_windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 档位分类（纯 bash，不引第三方 action；未知模式一律 fail-safe 全量）：
+      #   docs     = *.md / docs/** / LICENSE* / COPYING*   ⇒ 两个 job 都跳过
+      #   frontend = src/** / package*.json / index.html / vite.config.* / tsconfig*.json / public/**
+      #                                                      ⇒ 只跑 Linux
+      #   其余（src-tauri/**、Cargo.*、scripts/**、ci/**、test_file/**、.github/**、.gitignore、
+      #   新文件类型等）                                        ⇒ 全量
+      # 注意：.github/** 不匹配任何类别 ⇒ 改本文件自身永远不会"把自己跳过"。
+      - name: Compute scope from diff
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # 非 PR 事件（tag push / 定时巡检 / 手动）⇒ 全量，不做猜测。
+          if [ "$EVENT_NAME" != 'pull_request' ]; then
+            echo 'run_linux=true' >> "$GITHUB_OUTPUT"
+            echo 'run_windows=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          if [ -z "$files" ]; then
+            # 拿不到 diff（空 PR 等）⇒ fail-safe 全量。
+            echo 'run_linux=true' >> "$GITHUB_OUTPUT"
+            echo 'run_windows=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          is_doc() { case "$1" in *.md|docs/*|LICENSE|LICENSE.*|COPYING*) return 0 ;; *) return 1 ;; esac; }
+          is_fe()  { case "$1" in src/*|package.json|package-lock.json|index.html|vite.config.*|tsconfig*.json|public/*) return 0 ;; *) return 1 ;; esac; }
+          all_doc=true; all_fe=true
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            is_doc "$f" || all_doc=false
+            is_doc "$f" || is_fe "$f" || all_fe=false
+          done <<< "$files"
+          if $all_doc; then
+            echo 'run_linux=false' >> "$GITHUB_OUTPUT"
+            echo 'run_windows=false' >> "$GITHUB_OUTPUT"
+          elif $all_fe; then
+            echo 'run_linux=true' >> "$GITHUB_OUTPUT"
+            echo 'run_windows=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run_linux=true' >> "$GITHUB_OUTPUT"
+            echo 'run_windows=true' >> "$GITHUB_OUTPUT"
+          fi
+          echo '=== changed files ==='
+          echo "$files"
+          echo "all_doc=$all_doc all_fe=$all_fe"
+
   check:
     name: Type-check & core tests (Linux)
+    needs: changes
+    # `!= 'false'` 而非 `== 'true'`：changes job 失败/输出为空时默认照跑（fail-safe 全量）。
+    if: needs.changes.outputs.run_linux != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +141,9 @@ jobs:
 
   build-windows:
     name: "Windows build (embedded engine: tests + NSIS smoke)"
+    needs: changes
+    # 同 check：changes 失败/输出为空时默认照跑（fail-safe 全量）。
+    if: needs.changes.outputs.run_windows != 'false'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
