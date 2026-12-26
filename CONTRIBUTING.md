@@ -55,6 +55,23 @@ git pull origin master
 git branch -d feat/my-feature
 ```
 
+## CI 分层运行
+
+CI 不再逢 push 必跑全量：`changes` job 按 PR 改动文件决定跑哪些 job（定义见 `.github/workflows/ci.yml`）：
+
+| 改动范围 | Linux check（类型检查+测试） | Windows build（内嵌引擎+NSIS 冒烟） |
+|---|---|---|
+| 纯文档（`*.md`、`docs/**`、`LICENSE*`、`COPYING*`） | 跳过 | 跳过 |
+| 纯前端（`src/**`、`package*.json`、`index.html`、`vite.config.*`、`tsconfig*.json`、`public/**`） | 运行 | 跳过 |
+| 引擎/依赖/构建链（`src-tauri/**`、`Cargo.*`、`scripts/**`、`ci/**`、`test_file/**` 等）或未识别文件 | 运行 | 运行 |
+
+补充说明：
+
+- **fail-safe 优先**：空 diff、改动 `.github/workflows/**` 自身、或出现任何未知文件类型 ⇒ 一律全量；非 PR 事件（tag 推送、手动触发）同样全量。
+- **合并后不再重复全量**：`push: master` 触发已移除——PR CI 验证的就是同一代码树。上游依赖/环境漂移（如 2026-12 那次 GitLab 归档格式变更）由**每周定时巡检**（周一 02:00 北京时间，全量）与手动 `workflow_dispatch` 兜底。
+- **并发取消**：同一 PR 推送新提交时，进行中的旧 CI run 会被自动取消，不排队白跑。
+- 现行 ruleset 未配置 required status checks，因此被跳过的 job 不会阻塞合并；将来若把 CI 设为必过项，需补一个 `always()` 汇总 job 作为必过检查名（skipped 的必过检查会阻塞合并）。
+
 ## 硬性约束
 
 - **禁止把 `master` 当作日常开发分支**：直接推送主线会被 ruleset 拒绝，force push 与删除分支同样被禁止。
