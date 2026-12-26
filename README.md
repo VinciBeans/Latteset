@@ -94,4 +94,4 @@ latteset-mcp --project <项目目录>         # 供 harness / Agent 拉起（std
 
 ## 许可
 
-[MIT](./LICENSE) © 2026 WenqiBian
+[MITNC-1.1](./LICENSE)（MIT + No Capture License，源可用、非 OSI 开源）© 2026 WenqiBian

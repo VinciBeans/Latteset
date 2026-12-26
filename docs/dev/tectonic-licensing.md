@@ -20,7 +20,7 @@ R 档计数：R1 = 绝大多数（只需随附声明）；R2 = 5 个 MPL crate +
 ## 2. 清单 A｜Rust 依赖
 
 - **复核命令**：`cargo metadata --offline --all-features --format-version 1` → 提取 `license` / `license_file`。
-- **结果**：654 个包；无 `license` 字段的 5 个是**本仓自己的 crate**（`latteset*`，根 `LICENSE` = MIT）；无其它空值。
+- **结果**：654 个包；无 `license` 字段的 5 个是**本仓自己的 crate**（`latteset*`，根 `LICENSE` = MITNC-1.1）；无其它空值。
 - **非纯 R1 项**（必须进 NOTICE）：
 
 | 许可证 | 包数 | 义务 |
