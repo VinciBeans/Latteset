@@ -4,7 +4,7 @@
   **2026-11-16 实测修正**：完整默认 bundle ≈ **2.88 GB** ⇒ 决策 1（随包**完整**宏包集）不可行。
   **2026-11-20 重定（已落定，③段）**：决策 1 改为 **候选 A「随包精简集 + 缺包补全通道」**；离线首编实测 exit 0。**T16 时** NSIS 安装包 **48.27 MiB（不含 licenses）**，**T21 加许可资源后 88.43 MiB**，**T19 终版重建 88.46 MiB**（均 ≤ 200 MB 产品上限）。详见文末「③段执行记录」与「T21 记录」。
   **③段出口（2026-11-21，T19）**：六档基线、离线首编、缺包切在线、G-L1..L9 全绿（残余风险 R-L10）逐条达成；**安装版冷启动与窗口内可编辑 `[未测-会话环境限制]`**（不阻断文档收口，发布前需正常权限会话补做）。
-  **2026-11-20 T21 收尾（G-L3 闭合）**：第三方声明 / 许可全文 / GPL 字体 Corresponding Source 随安装包分发（`licenses/`，解包 48.95 MiB）；G-L1..L9 **全绿**，残余风险 **R-L10（Fandol 源码 provenance）** 登记于 [tectonic-licensing.md](../dev/tectonic-licensing.md) §8.6。**About 页入口**由 T21b frontend 接 `licenses/`（资源路径已交付），在 UI 落地前"可发布"口径仍需 T21b 验收。
+  **2026-11-20 T21 收尾（G-L3 闭合）**：第三方声明 / 许可全文 / GPL 字体 Corresponding Source 随安装包分发（`licenses/`，解包 48.95 MiB）；G-L1..L9 **全绿**，残余风险 **R-L10（Fandol 源码 provenance）** 登记于 [tectonic-licensing.md](../dev/tectonic-licensing.md) §8.6。**About 页入口**由 T21b 接 `licenses/`——**2026-11-21 已落地**（设置面板「关于」页 + `open_licenses` 命令）；下文「About UI 未做」为 2026-11-20 记录。
 - **相关**：[0015](./0015-tectonic-only-embedded-engine.md)（唯一引擎 + 内嵌形态）、[0014](./0014-tectonic-first.md)（Tectonic-first）、[../dev/tectonic-licensing.md](../dev/tectonic-licensing.md)（本决策的许可依据）
 
 ## 背景
@@ -84,7 +84,7 @@
 - 缺包补全：core 诊断（`MissingPackage/MissingClass/MissingFile/MissingFont`）的 hint 改为产品内出路（切在线完整集 / 补本地 bundle / 确认模板根目录，**不再建议 `tlmgr`**）；错误面板对缺文件类诊断加「切到在线完整宏包集并重试」按钮（`src/components/ErrorList.vue`）；设置面三档来源 + 当前来源展示（`src/components/SettingsPanel.vue`）。
 - 缓存 GC：`latteset_tectonic::gc_cache`（formats / data / hashes 按"当前 digest + 最近 N"清理，`LATTESET_CACHE_KEEP` 可配，默认 3）；GUI 启动时空闲执行；单测覆盖保留当前/删旧/不误删未知条目/空缓存不动。**`.fmt` 不随包**。
 
-**实测（证据 `test_file/phase3/t16-verify/`）**
+**实测（证据 `test_file/phase3/t16-verify/`，本地未入库）**
 
 | 验收项 | 结果 |
 |---|---|
@@ -99,7 +99,7 @@
 **未做 / 交回**
 
 - ~~`THIRD-PARTY-NOTICES` 生成、GPL 字体源码镜像/书面要约（G-L3/L5/L6 文本）~~ → **T21 已闭合**（见下节）。
-- About 页入口（T21b frontend 接安装目录 `licenses/`）：资源路径已交付（`src-tauri/resources/licenses/` → 安装目录 `licenses/`），UI 未做。
+- About 页入口（T21b frontend 接安装目录 `licenses/`）：资源路径已交付（`src-tauri/resources/licenses/` → 安装目录 `licenses/`），UI 未做（截至 2026-11-20；2026-11-21 T21b 已落地）。
 - `.fmt` 首启预热（T18）；bundle 随包后的自动更新通道（决策 5 的"只更新宏包"出口仍是显式在线集）。
 
 ## T21 记录（2026-11-20，G-L3 收尾；只记录，不改决策正文）
@@ -118,10 +118,10 @@
 | MSI | **114,954,456 B = 109.63 MiB**（T19 终版） |
 | `make-notices --check` | 通过（离线确定性；NOTICE 16,170 B / manifest 308 文件逐 sha256） |
 | G-L 状态 | **G-L1..L9 全绿**（G-L3/L4/L5/L6 由 T21 闭合；R-L10 残余风险登记） |
-| About UI | 未做（T21b）——资源路径已交付 |
+| About UI | 截至 2026-11-20 未做（T21b）；2026-11-21 已落地 |
 
 ## T22 记录（2026-11-21，出口复核；只记录，不改决策正文）
 
 - **B2（CI 前置）**：`build-windows` 改为**无条件先构建 release CLI**（`-Mode cli`）——它同时是代表集 bundle 生成与离线首编验收的共同前置；此前挂在"代表集缓存未命中"分支，代表集缓存命中而 rust-cache 无 release 产物时离线首编必红。
 - **B3（缓存目录与 GC 口径）**：GC / runner / 首启预热**共用 `resolve_cache_dir`**（设置 > env > 宿主）；GC 的"当前 digest"由**同一 bundle 解析器**给出（在线只读缓存、零网络），**解析不出当前 digest 时整体不动**、未知条目不删。
-- **fontconfig 归因（影响本 ADR 的离线/启动判据吗？不影响）**：T19 的"每进程 +200–240 ms"已定论 = **fontconfig 宿主字体扫描环境税**（旧缓存因字体目录 mtime 变化失效、每个 CLI 进程重扫 `C:/Windows/Fonts`；用最小 fontconfig 配置 + 可写缓存即清零，tiny 热路径 365→73 ms），**与随包/离线链路无关**；但 **T19 的六档绝对值含该税、跨版本绝对比较作废**（相对收益仍有效）。六档基线以 `test_file/phase3/BASELINE.md` §0.1 的 T22 清零版为准。
+- **fontconfig 归因（影响本 ADR 的离线/启动判据吗？不影响）**：T19 的"每进程 +200–240 ms"已定论 = **fontconfig 宿主字体扫描环境税**（旧缓存因字体目录 mtime 变化失效、每个 CLI 进程重扫 `C:/Windows/Fonts`；用最小 fontconfig 配置 + 可写缓存即清零，tiny 热路径 365→73 ms），**与随包/离线链路无关**；但 **T19 的六档绝对值含该税、跨版本绝对比较作废**（相对收益仍有效）。六档基线以 `test_file/phase3/BASELINE.md` §0.1 的 T22 清零版为准（本地未入库）。

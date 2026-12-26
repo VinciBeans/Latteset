@@ -25,8 +25,8 @@ on:
   pull_request:
     branches: [master]
   schedule:
-    # 每周巡检（周一 02:00 北京时间 = 18:00 UTC）：全量跑一次，兜底上游依赖/环境漂移。
-    - cron: '0 18 * * 1'
+    # 每周巡检（周一 02:00 北京时间 = 周日 18:00 UTC）：全量跑一次，兜底上游依赖/环境漂移。
+    - cron: '0 18 * * 0'
   workflow_dispatch:
 
 # 同分支/PR 有新推送 ⇒ 取消进行中的旧 run。master push 触发已移除，只剩 PR 与罕见的 tag 推送，无误取消风险。

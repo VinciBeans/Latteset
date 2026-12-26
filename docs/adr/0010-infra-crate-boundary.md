@@ -6,6 +6,7 @@ latteset-core 只定义接口（FileSystem / CompileRunner / SyncTexProvider）�
 
 - **位置**：`前端 → IPC 契约 → src-tauri（接线） → latteset-infra（基础设施实现） → latteset-core（领域接口）`。core 仍**不**依赖 infra：接口在 core、实现在 infra、装配注入在 src-tauri（依赖单向，无环）。
 - **内容**：fs（TokioFs 实现 FileSystem，含 Windows verbatim 前缀剥离）、runner（latexmk 执行器：超时树杀、PDF 原子拷贝）、synctex（synctex CLI）、storage（设置存储：原子写 + 自写盘 hash 过滤）、watch（notify 监视与事件分类）。
+  > ⚠ 2026-11 更正（ADR-0015/0013）：`runner`（latexmk 执行器）与 `tectonic` 模块已在阶段②删除，`synctex` 默认实现已改为进程内自解析（`SyncTexSelf`；CLI 仅 `LATTESET_SYNCTEX=cli` 时保留）；infra 现含模块为 fs / proc / snippet / storage / synctex / watch。
 - **纪律**：
   - infra **不得**依赖 tauri：监视结果经 `WatchSink` trait 回调，事件形态（compile-status 等）在 src-tauri 定型；
   - infra 不含业务策略：触发条件在 core `compose`、失败语义在 core `scheduler/policy`；

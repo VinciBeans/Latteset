@@ -2,7 +2,7 @@
 name = "latteset-infra"
 version.workspace = true
 edition.workspace = true
-description = "Latteset 基础设施层：文件系统、进程执行（latexmk/synctex CLI）、文件监视、设置存储（无 Tauri、无 UI，ADR-0010）"
+description = "Latteset 基础设施层：文件系统、进程执行（synctex CLI）、文件监视、设置存储（无 Tauri、无 UI，ADR-0010）"
 
 [dependencies]
 latteset-core = { path = "../latteset-core" }

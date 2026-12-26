@@ -41,7 +41,7 @@ fn main() {
             });
             return;
         }
-        // 生产路径之二：`proc::command`（异步；引擎 / latexmk / xdvipdfmx / synctex 走这条）
+        // 生产路径之二：`proc::command`（异步；synctex CLI 等外部工具走这条）
         _ => spawn(&mut latteset_infra::proc::command_std("cmd")),
     }
     std::thread::sleep(Duration::from_millis(2500));
