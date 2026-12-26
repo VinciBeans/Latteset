@@ -1,0 +1,29 @@
+# Latteset 本地补丁：把 vcpkg 钉版 a62ce77d56 的 freetype port 下载源从
+# gitlab.freedesktop.org 换到 GitHub 镜像（同 tag、同版本、同 SHA512）。
+#
+# 原因（2026-12-26 CI 失败实测）：GitLab 对 VER-2-13-3 tag 的归档缓存被重新生成
+# 为 bzip2 压缩（文件名仍为 .tar.gz），内容与钉版 portfile 记录的 gzip 包
+# SHA512（fccfaa15...）不再一致，vcpkg 下载校验失败。GitHub 镜像同 tag 归档经
+# 实测为 gzip 且 SHA512 与原 GitLab 包逐字节一致，源码未变，仅换下载源。
+#
+# 应用方式（CI 与 .gitignore 复现命令一致）：
+#   git -C <vcpkg-root> apply ci/patches/vcpkg-freetype-github-mirror.patch
+# vcpkg 钉版 rev 不变；freetype 版本不变；其余端口不受影响。
+diff --git a/ports/freetype/portfile.cmake b/ports/freetype/portfile.cmake
+index f2a6c0b..2347f8d 100644
+--- a/ports/freetype/portfile.cmake
++++ b/ports/freetype/portfile.cmake
+@@ -4,8 +4,11 @@ endif()
+ 
+ string(REPLACE "." "-" VERSION_HYPHEN "${VERSION}")
+ 
+-vcpkg_from_gitlab(
+-    GITLAB_URL https://gitlab.freedesktop.org/
++# Latteset local patch: gitlab.freedesktop.org regenerated the VER-2-13-3 tag archive
++# as bzip2 (filename still .tar.gz), breaking the SHA512 below. The GitHub mirror's
++# archive for the same tag is byte-identical to the original GitLab gzip tarball
++# (SHA512 verified 2026-12-26), so switch the download source; version unchanged.
++vcpkg_from_github(
+     OUT_SOURCE_PATH SOURCE_PATH
+     REPO freetype/freetype
+     REF "VER-${VERSION_HYPHEN}"
