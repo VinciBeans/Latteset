@@ -4,3 +4,9 @@
 # 改成 CRLF，使生成物与入库件逐字节不一致 ⇒ CI 干净 checkout 上 --check 必红。这里固定为
 # `-text`（不做行尾转换、按仓库内原样检出），保证 Windows / Linux / 本地一致。
 src-tauri/resources/licenses/** -text
+
+# vcpkg 本地补丁（ci/patches/）由 CI / 本地复现命令在 **vcpkg 检出**里 `git apply`：
+# vcpkg 侧 .gitattributes 为 `* -text`（LF 原样），若本侧补丁被 Windows 的
+# core.autocrlf=true 转成 CRLF，上下文逐行失配 ⇒ `patch does not apply`。
+# 同样固定 `-text`，保证任何平台检出后按入库字节应用。
+ci/patches/*.patch -text

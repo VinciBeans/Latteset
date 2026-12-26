@@ -108,7 +108,10 @@ test_file/tectonic-install/
 # 用途：本地/CI 构建 tectonic 引擎所需的 C 依赖（graphite2/icu/freetype/fontconfig/harfbuzz）。
 # pin 版本见 test_file/tectonic-src/Cargo.toml 的 [package.metadata.vcpkg] rev。
 # 复现：git clone https://github.com/microsoft/vcpkg test_file/vcpkg && git -C test_file/vcpkg checkout a62ce77d56ee07513b4b67de1ec2daeaebfae51a
+#       && git -C test_file/vcpkg apply ../../ci/patches/vcpkg-freetype-github-mirror.patch
 #       && test_file/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+# 补丁必打：GitLab 把 VER-2-13-3 tag 的归档缓存重新生成为 bzip2（文件名仍为 .tar.gz），
+# freetype 下载与钉版 SHA512 不再一致；换同 tag 逐字节一致的 GitHub 镜像归档（详见补丁文件头）。
 test_file/vcpkg/
 # 上面那条命令的配套产物：装好的端口（installed/，freetype/harfbuzz/ICU… 数百 MB）、
 # 二进制缓存（bincache/）、以及换新版 vcpkg-tool 时的落点（vcpkg-tool-new/）。
