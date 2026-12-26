@@ -15,7 +15,7 @@
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 起一个**不弹控制台**的子进程（异步路径：引擎 / latexmk / xdvipdfmx / synctex）。
+/// 起一个**不弹控制台**的子进程（异步路径：synctex CLI 等外部工具）。
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     let mut c = tokio::process::Command::new(program);
     #[cfg(windows)]

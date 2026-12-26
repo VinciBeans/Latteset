@@ -2,7 +2,7 @@
 
 **Tectonic 既有的「子进程形态」已落，但库形态（把 `tectonic` 当 crate 嵌进产品）能多拿到的能力，只有绕过高层 `ProcessingSession`、自己驱动三个引擎并自持 I/O 输出层才拿得到。** 本 ADR 记录：产品负责人批准采用**路径 B**，以及由此产生的对 ADR-0010 的结构性偏离（例外 X-5）。
 
-> 依据文档：[Tectonic 库形态集成方案](../archive/tectonic-library-plan.md)（705 行 / sha256 `57C39565…`，已通过 t18 评审）§3.2/§3.4/§4.2/§4.4/§4.7/§8；实测分册 `test_file/research-tectonic-lib/` 下的 `engine-spike.md`（t5）、`io-determinism.md`（t3）、`runtime-compare.md`（t7）、`build-spike.md`（t4）。
+> 依据文档：[Tectonic 库形态集成方案](../archive/tectonic-library-plan.md)（705 行 / sha256 `57C39565…`，已通过 t18 评审）§3.2/§3.4/§4.2/§4.4/§4.7/§8；实测分册 `test_file/research-tectonic-lib/` 下的 `engine-spike.md`（t5）、`io-determinism.md`（t3）、`runtime-compare.md`（t7）、`build-spike.md`（t4）。（上述实测分册为本地材料，未入库）
 
 ## 背景
 
@@ -12,7 +12,7 @@
 
 **但高层路径拿不到其中两项**（t3 结论，`[本地源码]`）：
 
-- `ProcessingSessionBuilder`（0.17）**没有**注入自定义 `IoProvider` 的入口——只有 `filesystem_root` / `output_dir` / `do_not_write_output_files` / `format_cache_path`（`test_file/tectonic-src/src/driver.rs:829-1112`）；
+- `ProcessingSessionBuilder`（0.17）**没有**注入自定义 `IoProvider` 的入口——只有 `filesystem_root` / `output_dir` / `do_not_write_output_files` / `format_cache_path`（`test_file/tectonic-src/src/driver.rs:829-1112`；上游 checkout，本地按需检出、非 workspace 成员，行号随上游版本漂移）；
 - 高层路径的能力上限 = 内存输入（**仅主文件**）+ 内存产物 + `StatusBackend`，**没有**编译中的逐页事件。
 
 **实测判决**（t5 / t7）：
@@ -107,10 +107,13 @@ ADR-0010 的纪律是「**infra 是文件系统与进程的唯一落点**；上�
 - **独立 workspace 成员但主 workspace 完全不依赖（候选②）**——否决：`src-tauri` 因此**没有任何装配通道**（本项目不引入运行时插件机制）。
 - **不做库形态，只共享 bundle 与缓存（t3 §4.4 口径 c）**——零结构风险，但拿不到本 ADR「正向」一节的全部能力；不在本决策范围内，保留为纯分发优化选项。
 
-- **状态**：已接受（2026-09-15；产品负责人批准路径 B，本文件为该批准的正式记录）
+- **状态**：已接受（2026-09-15；产品负责人批准路径 B，本文件为该批准的正式记录）；**2026-11 部分被 [ADR-0015](./0015-tectonic-only-embedded-engine.md) 取代**：「两形态可选」已删除——`tectonic-lib` feature、`default-members`、设置面形态选择均已移除；路径 B 与 X-5 例外继续有效。
 - **影响**：新增 crate 与 `default-members` 改动；`src-tauri` 多一个默认关闭的 feature；CI 与构建环境要求上升（vcpkg）；既有子进程路径与 ADR-0005 的决策**均不改动**，库形态与子进程形态并存由设置面选择。
+  > ⚠ 2026-11 更正：本条的「默认关闭的 feature」「两形态并存、设置面选择」已不成立——`latteset-tectonic` 现为 `src-tauri` / `latteset-server` 的**非可选**依赖，唯一形态为内嵌（ADR-0015 决策 2）。
 
 ## 补充：库形态是**正式的构建变体**，不是实验开关（2026-09-15）
+
+> ⚠ 2026-11（ADR-0015）：本节所述「发布包两种形态都能选 / 设置面板可选 / `npm run lib:build` / CI `build-windows-tectonic-lib` 档」均已删除；内嵌形态为唯一形态。原文保留以示决策轨迹。
 
 原「影响」一节只说了"多一个默认关闭的 feature"，容易被读成"藏在特性后面的实验通道"。实际定位：
 

@@ -75,6 +75,6 @@
 
 - **biber**：②段内嵌形态**不调用外部 biber**（T9 实测：本机 PATH 上有真 biber 2.21 也不被调用、不产 `.bbl`，只发 `compile-notice`；`backend=bibtex` 由内建 BibtexEngine 出 `.bbl`）。本 ADR 第 4 条 2026-11-16「子进程形态会调用本机 biber」那半，随子进程形态一并删除 ⇒ **②段起应读作"内嵌形态不跑外部 biber"**；决策 4 的"显式诊断、不静默降级"要求不变。
 - **`-C` / stdout `[N]` / 树杀**：随子进程路径删除，不再有对应语义；取消改为协作式（X-3），延迟如实写进 UI。
-- **构建环境**：本机此前记录的"无 vcpkg / `cl D8050`"被证伪——vcpkg 在 `test_file/vcpkg` 可用，D8050 根因是工作区 Low 完整性标签（绕法：`TMP`/`TEMP` 指到工作区内目录；彻底修：`icacls` 改回 Medium）。属环境归属，不是本决策的代价项变化。
+- **构建环境**：本机此前记录的"无 vcpkg / `cl D8050`"被证伪——vcpkg 在 `test_file/vcpkg` 可用（本地 checkout 位置，未入库；按 `.gitignore` 复现），D8050 根因是工作区 Low 完整性标签（绕法：`TMP`/`TEMP` 指到工作区内目录；彻底修：`icacls` 改回 Medium）。属环境归属，不是本决策的代价项变化。
 
 **遗留（交③段）**：六档 cold/noop/edit 基线 `[未测]`；联网默认 bundle 的下载行为 `[未测]`；安装包体积增量 `[未测]`；真机窗口可编辑性需在可写 `%APPDATA%` 的会话补验；bundle 分发方案按 ADR-0016「实测修正」重定。
