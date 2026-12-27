@@ -2,6 +2,7 @@
 
 > **这是什么**：把「Tectonic 唯一引擎 + 内嵌形态 + 随包宏包集」这件事的**分发许可**审一遍，给出可执行的义务清单与门禁状态。面向要发包/改依赖的人。
 > **版本与摘要（G-L9 的锚点）**：审计日期 2026-11-16；**③段重审计 2026-11-20（对象 = 最终随包物）**；引擎 `tectonic 0.17.0`（`Cargo.lock` 钉住，仓库 `test_file/tectonic-src` 为同版本 checkout）；C 依赖 = vcpkg `x64-windows-static-release`（port 版本见 §3）；**随包 bundle 样本 = `test_file/tectonic-bundle`（517 文件 / 54,550,792 B，产品化 `.zip` 30.43 MiB / digest `9e8c63ca5624438fba4bf4587afbfe3ddcfb82745769970ca2fe1f3ea392fde6`，见 §8）**，TeX Live 2024-0312 血统，用**本机 TL 2026 tlpdb** 做包归属映射。
+> **⚠ 口径注记（bundle 对齐，2026-12-27）**：本文多处出现的 **517 文件 / 54,550,792 B / digest `9e8c63ca…` / 产品 zip 31,908,772 B（sha256 `962bb281…`）** 均为审计时开发机**本地基底累积值**（`test_file/tectonic-bundle` 旧基底 ∪ 网络缓存取件，未经 CI 验证、从未随包）。**CI 干净复现并实际随包的是 512 文件 / digest `92ed2da2…` / 解包 54,328,133 B / zip 31,758,297 B（≈30.29 MiB）/ zipSha256 `867eb4da…`**（证据：build-windows CI 日志；随包物以 `src-tauri/resources/licenses/data/meta.json` 为准）。许可归属映射按 517 口径采集，是随包 512 的**超集**、覆盖全部随包文件 ⇒ 本文许可结论与义务清单（G-L1..G-L9）不受影响；G-L9 锚点应以 `meta.json` 的 512 / `92ed2da2…` 为准复核。
 > **性质**：本审计是**工程 + 事实核查**，不是法律意见。标 `R3` 的条目才是"需要法务/作者书面确认"的；本文没有 R3。
 > **体积决策（2026-11-20，产品负责人）**：**候选 A「随包精简集 + 缺包补全通道」**；安装包上限 **≤200 MB**；`.fmt` 不随包。完整默认 bundle tar = `2,881,562,112 B` ≈ **2.88 GB**（`test_file/acc/REPORT-acceptance.md:61`）⇒ 不随包（原因见 §6）。安装包体积：T16 时 48.27 MiB（不含 licenses）→ T21 加许可资源 88.43 MiB → **T19 终版重建 88.46 MiB（NSIS）/ 109.63 MiB（MSI）**，见 §8.1。本审计的许可结论对**最终随包的任何 bundle**适用，发包前重跑（G-L9）。
 > **与归档的关系**：原计划把产物写到 `docs/archive/research/tectonic-bundle-licensing.md`，但 `docs/archive/` 已冻结（只读）。本文件取代该路径成为 G-L1 的落点，`docs/archive/…` 里对 G-L1 的旧引用按"历史计划"读。
@@ -130,6 +131,8 @@ R 档计数：R1 = 绝大多数（只需随附声明）；R2 = 5 个 MPL crate +
 | **NSIS 安装包（T19 终版重建）** | **92,755,399 B（88.46 MiB）** ≤ 200 MB 上限（T21 时 92,723,655 B / 88.43 MiB；MSI 114,954,456 B / 109.63 MiB） | 本机 2026-11-21 实测（`tauri build` 输出；Tauri 先把 resources 铺到 `target/release/licenses/` 再打包） |
 | 上游来源 | `default_bundle_v33.tar`（format serial 33），上游 digest `6ffe0558…` | `scripts/gen-bench-bundle.mjs` 头部注释 |
 | `.fmt` | **不随包**（首启预热，属 T18） | `src-tauri/tauri.conf.json` resources 只含 zip |
+
+> **口径注记（bundle 对齐，2026-12-27）**：本表「文件数/解包字节、bundle digest、产品 `.zip`」三行 = 审计时**本地基底累积值**（517 / `9e8c63ca…` / 31,908,772 B / `962bb281…`，未经 CI、从未随包）；**CI 实际随包 = 512 文件 / digest `92ed2da2…` / 解包 54,328,133 B / zip 31,758,297 B（30.29 MiB）/ zipSha256 `867eb4da…`**（以 `data/meta.json` 为准）。许可映射按 517 口径，为随包 512 的超集 ⇒ 结论不变。
 
 ### 8.2 清单 C 重跑结果
 

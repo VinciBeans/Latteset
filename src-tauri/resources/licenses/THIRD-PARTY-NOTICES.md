@@ -6,7 +6,7 @@ GPL/LGPL 组件的对应源码见 `sources/`，被修改过的 TeX Live 文件�
 - 生成时间：2026-11-20T15:29:34.699Z
 - 审计日期：2026-11-20（G-L1..G-L9，见仓库 `docs/dev/tectonic-licensing.md`）
 - 引擎：tectonic 0.17.0（format serial 33，MIT）
-- 内置精简宏包集（bundle）：digest `9e8c63ca5624438fba4bf4587afbfe3ddcfb82745769970ca2fe1f3ea392fde6`，517 文件 / 54550792 B（zip 31908772 B，sha256 `962bb281b201b4780d67d43662adff32a30037815044b8287e6f7823ad5da119`）
+- 内置精简宏包集（bundle）：digest `92ed2da290ff6d10932a67c912b7ae2e0744863479d191d3c24de2dbb4beeece`，512 文件 / 54328133 B（zip 31758297 B，sha256 `867eb4dad54feaeb0030998cc3a4a5d9b02b6a0e19e7315d9ed51a97f9f76bf2`）
 - bundle 来源：https://relay.fullyjustified.net/default_bundle_v33.tar（TeX Live 血统：tectonic-src/bundles/bundles/texlive2024-0312）
 - C 依赖：vcpkg x64-windows-static-release（pin `a62ce77d56ee07513b4b67de1ec2daeaebfae51a`）
 

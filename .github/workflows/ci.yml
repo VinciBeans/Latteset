@@ -187,8 +187,8 @@ jobs:
       # ---------------- T16：随包产品精简宏包集（ADR-0016 候选 A）----------------
       # 代表集是 512 文件 / 52 MiB（gitignore，可从上游 bundle 按需取文件重建）。CI 缓存它，
       # 缓存键带**内容版本 token**；命中后还要用 digest 核对，避免"旧缓存混进发行物"。
-      # token/期望摘要 = CI 干净 checkout 上 gen-bench-bundle 确定性产出的 digest（92ed2da2…）；
-      # 与文档锚定的规范随包摘要（9e8c63ca…/517 文件）不同源，勿以文档值回填此处。
+      # token/期望摘要 = CI 干净 checkout 上 gen-bench-bundle 确定性产出的 digest（92ed2da2…/512 文件）；
+      # 文档锚定摘要已对齐为此值（2026-12-27）；历史本地基底值 9e8c63ca…/517 未经 CI、从未随包，勿回填。
       - name: Cache representative bundle
         uses: actions/cache@v4
         with:

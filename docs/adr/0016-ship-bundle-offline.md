@@ -17,7 +17,7 @@
 
 1. **随安装包分发「代表性文档集」精简宏包集（候选 A）**，作为**默认 bundle**，首次编译**不需要联网**：
    - 形态 = **单个 `.zip`**（上游 `detect_bundle` 一等公民：本地 `.zip` → `ZipBundle`；也是 NSIS 里 1 个资源文件，不是 500+ 个）。**不用**完整 `default_bundle_*.tar`（2.88 GB，且不是 `-b` 的合法输入）。
-   - 内容 = 517 文件 / 52.02 MiB（解包）/ 30.43 MiB（zip），digest `9e8c63ca…` 钉死；覆盖：六档基线文档集 + `beamer` + `biblatex`/`bibtex` + 中文默认（ctex + Fandol 四款 + 中文 beamer）+ lmodern 全光学字号（5–17pt）+ tikz/pgf + 常用字体/宏包。生成器 `scripts/gen-bench-bundle.mjs`（从上游 bundle 按需取文件）、打包器 `scripts/make-bundle.mjs`（确定性 zip + 自校验）。
+   - 内容 = 517 文件 / 52.02 MiB（解包）/ 30.43 MiB（zip），digest `9e8c63ca…` 钉死；覆盖：六档基线文档集 + `beamer` + `biblatex`/`bibtex` + 中文默认（ctex + Fandol 四款 + 中文 beamer）+ lmodern 全光学字号（5–17pt）+ tikz/pgf + 常用字体/宏包。生成器 `scripts/gen-bench-bundle.mjs`（从上游 bundle 按需取文件）、打包器 `scripts/make-bundle.mjs`（确定性 zip + 自校验）。（**口径注记 2026-12-27**：517 / `9e8c63ca…` 为当时本地基底累积值；CI 实际随包 512 / `92ed2da2…`，见文末「bundle 口径对齐记录」）
    - **`.fmt` 不随包**（每份 24.45 MB 且是"首次编译预热产物"）：首启/首编按现有 format 缓存机制生成（T18 做预热）。
    - **不静默回退**（决策 2 不变）：内置集缺失/损坏 ⇒ 显式错误 + "修复安装 / 显式切在线"，不偷偷联网。
    - **缺包补全通道**（新增的本决策配套）：内置集不是完整 TeX Live。编译缺 `.sty`/`.cls`/文件时，诊断给可行动出路「设置 → 引擎 → 宏包集来源 → 在线完整宏包集」+ 错误面板一键切换重试；在线完整集是**用户显式选择**，不是自动回退。
@@ -88,7 +88,7 @@
 
 | 验收项 | 结果 |
 |---|---|
-| 安装包体积（NSIS 冒烟；**T16 时，不含 licenses**） | **50,611,606 B = 48.27 MiB** ≤ 200 MB（含随包 zip 30.43 MiB / 解包 52.02 MiB） |
+| 安装包体积（NSIS 冒烟；**T16 时，不含 licenses**） | **50,611,606 B = 48.27 MiB** ≤ 200 MB（含随包 zip 30.29 MiB / 解包 51.81 MiB） |
 | 断网首编（内置集 + 空缓存 + 不可用代理） | **exit 0，4.2 s**，中文 Fandol 四款 + `validate-pdf` 全 PASS（0 U+FFFD） |
 | 二次编译断网 | **exit 0，1.6 s**（format 已预热） |
 | 缺包文档 | 诊断 `missing_package`（`enumitem.sty`）+ 可操作 hint；**不自动改来源** |
@@ -125,3 +125,7 @@
 - **B2（CI 前置）**：`build-windows` 改为**无条件先构建 release CLI**（`-Mode cli`）——它同时是代表集 bundle 生成与离线首编验收的共同前置；此前挂在"代表集缓存未命中"分支，代表集缓存命中而 rust-cache 无 release 产物时离线首编必红。
 - **B3（缓存目录与 GC 口径）**：GC / runner / 首启预热**共用 `resolve_cache_dir`**（设置 > env > 宿主）；GC 的"当前 digest"由**同一 bundle 解析器**给出（在线只读缓存、零网络），**解析不出当前 digest 时整体不动**、未知条目不删。
 - **fontconfig 归因（影响本 ADR 的离线/启动判据吗？不影响）**：T19 的"每进程 +200–240 ms"已定论 = **fontconfig 宿主字体扫描环境税**（旧缓存因字体目录 mtime 变化失效、每个 CLI 进程重扫 `C:/Windows/Fonts`；用最小 fontconfig 配置 + 可写缓存即清零，tiny 热路径 365→73 ms），**与随包/离线链路无关**；但 **T19 的六档绝对值含该税、跨版本绝对比较作废**（相对收益仍有效）。六档基线以 `test_file/phase3/BASELINE.md` §0.1 的 T22 清零版为准（本地未入库）。
+
+## bundle 口径对齐记录（2026-12-27；只记录，不改决策正文）
+
+决策正文 §1 所述「517 文件 / 52.02 MiB（解包）/ 30.43 MiB（zip）、digest `9e8c63ca…`」是当时开发机**本地基底累积值**（`test_file/tectonic-bundle` 旧基底 ∪ 网络缓存取件，未经 CI 验证、从未随包）。**CI 干净复现并实际随包的是 512 文件 / digest `92ed2da2…`**（解包 54,328,133 B / zip 31,758,297 B ≈ 30.29 MiB / zipSha256 `867eb4da…`；证据：build-windows CI 日志，随包物以 `src-tauri/resources/licenses/data/meta.json` 为准）。许可归属映射按 517 口径采集，是随包 512 的**超集**、覆盖全部随包文件 ⇒ 本决策的许可结论与义务清单不变。详见 [tectonic-licensing.md](../dev/tectonic-licensing.md) 头部口径注记。

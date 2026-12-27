@@ -1,5 +1,5 @@
 {
-  "note": "TL 2026 tlpdb 按 basename 映射随包代表集（517 文件）；license 取 catalogue-license。同名文件可能命中多个包 ⇒ 全部列出（audit 脚本口径）；10 个无归属文件见 unmatched-files.json。",
+  "note": "TL 2026 tlpdb 按 basename 映射随包代表集（审计口径 517 文件 / digest 9e8c63ca…）；该集为 CI 实际随包 bundle（512 文件 / digest 92ed2da2…）的超集，许可归属覆盖全部随包文件。license 取 catalogue-license。同名文件可能命中多个包 ⇒ 全部列出（audit 脚本口径）；10 个无归属文件见 unmatched-files.json。",
   "mappedAt": "2026-11-20T15:29:34.707Z",
   "bundleDigest": "9e8c63ca5624438fba4bf4587afbfe3ddcfb82745769970ca2fe1f3ea392fde6",
   "packageCount": 126,

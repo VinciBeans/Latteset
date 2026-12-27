@@ -9,11 +9,11 @@
   },
   "bundle": {
     "product": "src-tauri/resources/tectonic-bundle.zip",
-    "digest": "9e8c63ca5624438fba4bf4587afbfe3ddcfb82745769970ca2fe1f3ea392fde6",
-    "files": 517,
-    "uncompressedBytes": 54550792,
-    "zipBytes": 31908772,
-    "zipSha256": "962bb281b201b4780d67d43662adff32a30037815044b8287e6f7823ad5da119",
+    "digest": "92ed2da290ff6d10932a67c912b7ae2e0744863479d191d3c24de2dbb4beeece",
+    "files": 512,
+    "uncompressedBytes": 54328133,
+    "zipBytes": 31758297,
+    "zipSha256": "867eb4dad54feaeb0030998cc3a4a5d9b02b6a0e19e7315d9ed51a97f9f76bf2",
     "source": "https://relay.fullyjustified.net/default_bundle_v33.tar",
     "texLiveLineage": "tectonic-src/bundles/bundles/texlive2024-0312"
   },

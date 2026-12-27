@@ -20,7 +20,7 @@ Latteset 主界面：左侧文件树、中间编辑区、右侧 PDF 预览。
 
 依赖 **Windows 10/11**、Node.js ≥ 18、Rust（stable-x86_64-pc-windows-msvc，含 VS Build Tools C++ 工具链）、**vcpkg**（内嵌 Tectonic 的 C 依赖链：六个 `x64-windows-static-release` 端口，入口见下）。
 
-**TeX 环境**：唯一引擎是 **Tectonic**，以**内嵌**形态编进产品进程，**不需要预装 TeX Live / MiKTeX，也不要求 PATH 上有 `tectonic`**。安装包**自带内置精简宏包集**（517 文件 / 30.43 MiB zip，覆盖论文/幻灯片/中文/图表/参考文献等代表性文档）⇒ **打开即可离线首编**；它**不是完整 TeX Live**，用到覆盖外的宏包时给明确缺包提示，可在「设置 → 引擎 → 宏包集来源」**显式切到在线完整宏包集**或配本地目录宏包集（新版安装包：**NSIS 88.46 MiB / MSI 109.63 MiB**）。引擎不启动外部进程，biber / makeindex / glossaries 不会被自动运行（检出时给状态栏提示，见「实时编译」）；xelatex / lualatex / pdflatex 与 latexmk 驱动已从产品中删除（[ADR-0015](./docs/adr/0015-tectonic-only-embedded-engine.md)）。
+**TeX 环境**：唯一引擎是 **Tectonic**，以**内嵌**形态编进产品进程，**不需要预装 TeX Live / MiKTeX，也不要求 PATH 上有 `tectonic`**。安装包**自带内置精简宏包集**（512 文件 / 30.29 MiB zip，覆盖论文/幻灯片/中文/图表/参考文献等代表性文档）⇒ **打开即可离线首编**；它**不是完整 TeX Live**，用到覆盖外的宏包时给明确缺包提示，可在「设置 → 引擎 → 宏包集来源」**显式切到在线完整宏包集**或配本地目录宏包集（新版安装包：**NSIS 88.46 MiB / MSI 109.63 MiB**）。引擎不启动外部进程，biber / makeindex / glossaries 不会被自动运行（检出时给状态栏提示，见「实时编译」）；xelatex / lualatex / pdflatex 与 latexmk 驱动已从产品中删除（[ADR-0015](./docs/adr/0015-tectonic-only-embedded-engine.md)）。
 
 构建前置统一由 `scripts/with-tectonic-lib.ps1` 校验（缺项给可执行修复命令）：
 
