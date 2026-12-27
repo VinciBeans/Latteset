@@ -3,6 +3,9 @@
   生成「真实错误日志语料」Rust 数据文件（roadmap ④ 错误诊断升级）。
 
 .DESCRIPTION
+  ⚠ 历史脚本（latexmk 时代）：语料采集依赖 latexmk/TeX Live 真编，ADR-0015 之后产品已不
+  经过那条路径；语料已入库（real_error_corpus.rs），重采需 TeX Live 环境
+  （testing.md「脚本失效说明」）。
   两类来源，全部是**真实编译产物**，不是手写样例：
     A. 收割：从 ⑲ 模板编译矩阵的工作区（test_file/research/tl-compile）里提取失败样本的
        .log 片段——那批日志来自 19 个真实模板的实际编译；

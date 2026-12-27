@@ -1,6 +1,6 @@
 // pdf.js 资源拷贝：`?worker&inline` 在 Tauri 下有 MIME/生命周期坑（modules.md §6），
 // 生产验证过的做法是拷到 public/ 用 .js 扩展名（Graphium PR #548）。
-// 运行：npm run copy:pdf-worker（predev/prebuild 自动执行）
+// 运行：npm run copy:pdf-worker（由 dev/build 脚本以 && 内联自动执行）
 import { cpSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
