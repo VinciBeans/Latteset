@@ -20,7 +20,7 @@
 
 模块分工与各用例的判据见 [modules.md](./modules.md)；**现行**性能基线用 `node scripts/bench-embedded.mjs`（内嵌 release CLI，见下「性能基线（六档）」），`node scripts/bench.mjs` 是 latexmk/xelatex 时代的历史脚本（见「脚本失效说明」）。
 
-> **构建前置（内嵌唯一后必读）**：任何 `cargo` / `tauri` 命令都需要 vcpkg 环境——统一走 `scripts/with-tectonic-lib.ps1`（先 `npm run lib:check` 自检），**不要裸跑 `cargo test`**（build script 会因缺 5 个环境变量 panic）。本机若在受限沙箱会话（工作区带 Low 完整性标签，报 `cl D8050` / `LNK1104`），还要先把 `TMP`/`TEMP` 指到工作区内目录，见 [troubleshooting.md](../troubleshooting.md)。正常终端/CI 不需要这一步。
+> **构建前置（内嵌唯一后必读）**：涉及内嵌引擎的 `cargo` / `tauri` 命令（workspace 级、server、src-tauri、tectonic）都需要 vcpkg 环境——统一走 `scripts/with-tectonic-lib.ps1`（先 `npm run lib:check` 自检）；`latteset-core`/`latteset-infra` 两层无 C 链依赖，`cargo test -p latteset-core` / `-p latteset-infra` 可直跑（CI Ubuntu 档即如此）。**不要裸跑 workspace 级 `cargo test`**（`latteset-tectonic` 的 build script 会因缺 5 个环境变量 panic）。本机若在受限沙箱会话（工作区带 Low 完整性标签，报 `cl D8050` / `LNK1104`），还要先把 `TMP`/`TEMP` 指到工作区内目录，见 [troubleshooting.md](../troubleshooting.md)。正常终端/CI 不需要这一步。
 
 **哪些算「真机」**：只有 `npm run tauri dev`（正确构建 Rust + 起 vite + 真正调起 Tauri 窗口）能验 GUI。`npm run dev` 只起 vite（`localhost:1420`），配手动拉起的 debug 二进制**前端不渲染**（`button.btn.primary` 找不到）——不要用这条路做 GUI 测试。
 
@@ -47,7 +47,7 @@
 | 7 | 反向 SyncTeX | `webview_find_element .page-wrap canvas` 取页几何 → 点击正文区 → 读状态栏 | 编辑器切到对应 `.tex` 且行号≈点击句所在行（`multifile` 实测点第 5 页正文 → `chapters/intro.tex` **Ln 3**，跨文件）。**点目录区**不打开生成的 `.toc`：工具条出现「此处来自自动生成的文件 main.toc…」或「已回落到最近的源码（main.tex:37）」提示 |
 | 8 | 中文路径渲染 | 用 `中文测试工程` 夹具重复 1/5 | 中文标题/目录/正文/公式正常渲染，`fetch` 无 404 |
 | 9 | 编辑期草稿 + 空闲收敛 | 点「编译」建产物 → **在编辑器里敲一行**（见下「如何在应用内输入文字」）→ 记录状态栏时间线 | `排版中…` → `就绪` + **「引用待更新」** → 约 2s 后再次 `排版中…`（空闲收敛的 Full）→ 提示消失；同 cycle 的 dev stdout / 日志与 `kind` 字段可区分实际强度（内嵌形态的 Quick 是请求强度：预算内收敛会如实报 Full，此时**不该**亮「引用待更新」） |
-| 10 | 超时诊断 + 一键提超时重试 | 设置面板把超时改 **5s** → 清掉 `tmp/` 制造首编 → 点「编译」→ 读 `.error-list .entry` | 状态栏「失败· 超时」；列表一条：原因含「**引擎输出显示**已经排版到第 N 页——是在推进」（或「**引擎输出里**还没出现任何页面输出」）+ 建议 + 按钮**「提高到 900s 并重试」**（首编跳档）；点按钮后 `get_settings` 超时变为 900、编译启动并转「就绪」、条目消失。**证据口径**：证据 = 捕获的 `.log`（内嵌形态边写边在内存里）+ 引擎状态环尾部 + 已上报最大页，合并后判定。⚠ 该路径**真实超时未在阶段②真机跑过**（单测覆盖），跑之前先按 `test_file/phase2/REPORT-gates.md` 的记录补「真实超时真编 `[未测]`」状态。**注意**：这一项会把全局 `settings.json` 的超时改掉，验完记得改回 120 |
+| 10 | 超时诊断 + 一键提超时重试 | 设置面板把超时改 **5s** → 清掉 `tmp/` 制造首编 → 点「编译」→ 读 `.error-list .entry` | 状态栏「失败· 超时」；列表一条：原因含「**引擎输出显示**已经排版到第 N 页——是在推进」（或「**引擎输出里**还没出现任何页面输出」）+ 建议 + 按钮**「提高到 900 秒并重试」**（文案为动态「提高到 N 秒并重试」，N = `suggested_timeout_secs`；首编跳档 = 900）；点按钮后 `get_settings` 超时变为 900、编译启动并转「就绪」、条目消失。**证据口径**：证据 = 捕获的 `.log`（内嵌形态边写边在内存里）+ 引擎状态环尾部 + 已上报最大页，合并后判定。⚠ 该路径**真实超时未在阶段②真机跑过**（单测覆盖），跑之前先按 `test_file/phase2/REPORT-gates.md` 的记录补「真实超时真编 `[未测]`」状态。**注意**：这一项会把全局 `settings.json` 的超时改掉，验完记得改回 120 |
 | 11 | SyncTeX 生成产物回落 | 点 PDF **目录区**（`multifile` 第 3 页中部，x≈20% 页宽 / y≈65–85% 页高）→ 读 `.sync-note` 与标签页 | 工具条提示「此处来自自动生成的文件 main.toc（…）」或「已回落到最近的源码（main.tex:37，向下探测）」；**标签页不得出现 `main.toc`**；提示约 5s 后自动消失 |
 | 12 | 正向 SyncTeX 高亮（`webview_interact` 无修饰键） | 用 Vite 预打包 URL 动态 import Monaco → `ed.setPosition(...)` → 对编辑器 DOM 派发 `mousedown/mouseup/click`（带 `ctrlKey: true`）→ 读 `.highlight` 的 `display/left/top` | 恰好一个 `.highlight` 为 `display: block` 且落在目标页；编辑器 `onMouseDown(ctrlKey)` 是真实入口，派发等价于用户 Ctrl+点击 |
 | 13 | 非 UTF-8 源文件提示 | 夹具 `中文GBK工程` → 展开 `子目录` → 点 `gbk.tex` → 读 `.open-error` 与标签页 | 状态栏出现中文提示「…不是 UTF-8 编码…另存为 UTF-8…」；**不开新标签**（此前是无人接的 rejection） |
@@ -219,10 +219,10 @@ node scripts/bench-embedded.mjs --tiers=tiny,thesis    # 只跑指定档（跨�
 
 ## CI 概览
 
-[.github/workflows/ci.yml](../../.github/workflows/ci.yml) 两个档：
+[.github/workflows/ci.yml](../../.github/workflows/ci.yml) **三个 job、分层运行**：触发 = PR→`master`、tag `v*`、每周定时巡检（北京周一 02:00 = 周日 18:00 UTC）、手动 dispatch——**无 `push: master`**（合并后不再重复全量）；`changes` job 按 PR 改动文件门控（纯文档全跳构建 / 纯前端只 Linux / 其余全量，fail-safe），详见 [CONTRIBUTING.md](../../CONTRIBUTING.md)「CI 分层运行」；同 PR 新推送自动取消旧 run。
 
-- **check**（`ubuntu-latest`，push / PR）：`npm ci` → `npm run build`（含 `vue-tsc --noEmit`）→ `npm run test` → `cargo test -p latteset-core` → `cargo test -p latteset-infra`。**不跑 `latteset-server`**（server 已非可选依赖内嵌 Tectonic，Linux 上会去探测 pkg-config 的 C 链；R11 决策：挪到 Windows 档）。真实编译的 `#[ignore]` 用例**不在**这里跑。
-- **build-windows**（`windows-latest`）：checkout 钉 rev 的 vcpkg → bootstrap → 缓存 `installed/`+`downloads/` → `vcpkg install` 六端口 → `with-tectonic-lib.ps1 -Mode check` → **无条件 `Build release CLI`（`-Mode cli`，T22 B2：它是代表集 bundle 生成与离线首编的共同前置，不得塞进缓存分支）** → **代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）** → `make-bundle.mjs` 打包产品 zip + 自校验 → **离线首编（不可用代理 + 随包 zip + validate-pdf）** → **许可资源门禁 `make-notices.mjs --check`** → `-Mode test`（全仓 Rust 测试）→ `-Mode tauri build`（NSIS/MSI）→ **安装包体积门禁（≤200 MB，记录进 `installer-size.json`）**。阶段②起没有独立的 `build-windows-tectonic-lib` 档。内嵌构建细节见 [tectonic-library.md](./tectonic-library.md) §2。
+- **check**（`ubuntu-latest`，「Type-check & core tests (Linux)」）：`npm ci` → `npm run build`（含 `vue-tsc --noEmit`）→ `npm run test` → `cargo test -p latteset-core` → `cargo test -p latteset-infra`。**不跑 `latteset-server`**（server 已非可选依赖内嵌 Tectonic，Linux 上会去探测 pkg-config 的 C 链；R11 决策：挪到 Windows 档）。真实编译的 `#[ignore]` 用例**不在**这里跑。
+- **build-windows**（`windows-latest`，「Windows build (embedded engine: tests + NSIS smoke)」）：checkout 钉 rev 的 vcpkg → bootstrap → **打 freetype GitHub 镜像补丁（`ci/patches/vcpkg-freetype-github-mirror.patch`）** → 缓存 `installed/`+`downloads/` → `vcpkg install` 六端口 → `with-tectonic-lib.ps1 -Mode check` → **无条件 `Build release CLI`（`-Mode cli`，T22 B2：它是代表集 bundle 生成与离线首编的共同前置，不得塞进缓存分支）** → **代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）** → `make-bundle.mjs` 打包产品 zip + 自校验 → **离线首编（不可用代理 + 随包 zip + validate-pdf）** → **许可资源门禁 `make-notices.mjs --check`** → `-Mode test`（全仓 Rust 测试）→ `-Mode tauri build`（NSIS/MSI）→ **安装包体积门禁（≤200 MB，记录进 `installer-size.json`）**。阶段②起没有独立的 `build-windows-tectonic-lib` 档。内嵌构建细节见 [tectonic-library.md](./tectonic-library.md) §2。
 
 ## ③段 T16：离线首编与产品精简宏包集（随安装包）
 
