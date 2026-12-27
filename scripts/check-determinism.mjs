@@ -2,6 +2,8 @@
 //
 // 为什么重要：任何"输出 diff / 只重排变化页"的优化，前提都是"内容没变 → 字节没变"。
 // 否则每次编译 PDF 都变，diff 分不清"真的改了"还是"引擎抖了一下"。
+// ⚠ 历史脚本：编译路径是 latexmk/直调 xelatex，ADR-0015 之后产品已不经过那条路径（testing.md「脚本失效说明」）；
+// 结论仅限复现下方 2026-09 基线，不代表现行内嵌 Tectonic。
 //
 // 用法：
 //   node scripts/check-determinism.mjs                  # 默认三档样本 × Full/Quick 两条路径
@@ -44,7 +46,7 @@ const PROJECTS = (arg("projects", "")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
 
-/** 与 runner 一致的两条编译路径（产物都落在 tmp/<stem>.pdf）。 */
+/** 与 latexmk 时代 runner 一致的两条编译路径（历史；产物都落在 tmp/<stem>.pdf）。 */
 const PATHS = {
   full: (stem) => ["latexmk", ["-xelatex", "-outdir=tmp", "-synctex=1", "-interaction=nonstopmode", `${stem}.tex`]],
   quick: (stem) => ["xelatex", ["-interaction=nonstopmode", "-synctex=1", "-output-directory=tmp", `${stem}.tex`]],

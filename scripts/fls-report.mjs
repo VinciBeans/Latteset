@@ -1,4 +1,6 @@
 // .fls / .fdb_latexmk 依赖报告（G1 研究配套工具）。
+// ⚠ 历史工具：.fls/.fdb_latexmk 均为 latexmk/TeX Live 时代产物，产品内嵌 Tectonic 已不产出；
+// 保留用于分析历史语料（testing.md「脚本失效说明」）。
 //
 // 用法：
 //   node scripts/fls-report.mjs <tmp/main.fls>

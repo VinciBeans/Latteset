@@ -25,7 +25,7 @@
 //    （会提前终止模板，报 SyntaxError: Unexpected identifier）。
 //
 // 口径（沿用 p1 分析 §2 的方法论）：
-//   - A/B 顺序受控交替 3 轮、丢弃第 1 轮（首轮 JIT 预热会把差高估 5–10 倍）；
+//   - A/B 顺序受控交替 5 轮、丢弃第 1 轮（首轮 JIT 预热会把差高估 5–10 倍）；
 //   - 不用 `slice()` 代理 `getValue()`；
 //   - 击键走 `editor.trigger('keyboard','type')`（MCP 的 webview_keyboard 打不进 Monaco 的 EditContext）。
 
@@ -262,7 +262,7 @@ const P2_OPEN_ALL = String.raw`
 })()`;
 
 /**
- * P3 每击键 A/B（顺序受控交替 3 轮，丢弃首轮）。
+ * P3 每击键 A/B（顺序受控交替 5 轮，丢弃首轮）。
  * A = 真实编辑器实例（含我们的 onDidChangeModelContent → getValue + markDirty），
  * B = 同内容、同语言的裸 Monaco。
  * 两个模型都是**临时模型**（内容 = 活动文件），测完还原 —— 不污染用户文档。

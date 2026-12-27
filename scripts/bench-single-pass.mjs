@@ -1,11 +1,13 @@
 // ㉘ 收益评估：编辑期「单趟 xelatex」能否替代「完整 latexmk」（roadmap ㉘ 第 1 步）。
+// ⚠ 历史脚本（latexmk/xelatex 时代）：产品现已只有内嵌 Tectonic，结论仅限复现历史基线
+// （见 docs/dev/testing.md「脚本失效说明」）；现行基线用 bench-embedded.mjs。
 //
-// 为什么单独一个脚本：这是**一次性的收益评估**，不是回归工具。日常回归用 `bench.mjs`
-// （六档预算判定）；本脚本回答一个具体问题——若编辑时只跑单趟、停手后再跑完整 latexmk 收敛，
+// 为什么单独一个脚本：这是**一次性的收益评估**，不是回归工具。现行基线用 `bench-embedded.mjs`
+// （六档预算判定）；本脚本回答一个具体问题（latexmk 时代口径）——若编辑时只跑单趟、停手后再跑完整 latexmk 收敛，
 // 编辑到出图的延迟能降多少？
 //
 // 口径：
-//   基线 A = 完整 latexmk（与 runner 一致：cwd=项目根、`-xelatex -outdir=tmp -synctex=1 -interaction=nonstopmode`）
+//   基线 A = 完整 latexmk（与 latexmk 时代的 runner 一致：cwd=项目根、`-xelatex -outdir=tmp -synctex=1 -interaction=nonstopmode`）
 //   候选 B = 单趟 xelatex（`-interaction=nonstopmode -synctex=1 -output-directory=tmp`）——一次 invoke 直接产出 PDF
 //   两者都是"先完整构建建立 aux 状态 → 追加一行注释 → 计时"，编辑内容等价。
 //   每档 N 次采样取中位数；**A/B 顺序按采样序号交替**，抵消缓存与顺序偏差。

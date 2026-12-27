@@ -2,9 +2,12 @@
 .SYNOPSIS
   模板语料「引擎兼容矩阵」实测（roadmap ⑲ 模板样本调研）。
 
+  ⚠ 历史脚本（latexmk/XeLaTeX 时代）：ADR-0015 之后产品只有内嵌 Tectonic，本脚本的编译路径（latexmk）
+  已不被产品经过，数据仅限复现历史基线（见 docs/dev/testing.md「脚本失效说明」）。
+
 .DESCRIPTION
   对一组**真实用户模板**（中文硕博 / 期刊 / 日文控制组）的本机 TeX Live 样例，
-  分别用产品默认引擎（XeLaTeX）与对照引擎（pdfLaTeX）各编译一次，记录退出码并
+  分别用 XeLaTeX（当时的产品默认引擎）与对照引擎（pdfLaTeX）各编译一次，记录退出码并
   从 .log 归类失败原因，用来回答：
 
     「默认 XeLaTeX 的开箱即用率是多少？失败的能不能靠 pdflatex 救回来？」
@@ -13,7 +16,7 @@
   设计要点：
   - 每个样本**整目录复制**到临时工作区后再编译（样例常 \input 同目录文件）；
     两种引擎各自一份干净副本，避免 aux 互相污染。
-  - `-interaction=nonstopmode`，不加 `-shell-escape`（与产品默认一致）。
+  - `-interaction=nonstopmode`，不加 `-shell-escape`（与当时产品默认一致）。
   - 失败原因从 .log 文本归类，区分「引擎不兼容」与「缺文件/需 shell-escape」——
     只有前者才是引擎推断能救的。
 

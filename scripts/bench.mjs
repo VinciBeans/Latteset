@@ -1,7 +1,9 @@
 // 性能基准测量（roadmap ③）：一条命令产出「冷编译 / 空跑 / 编辑触发 / 端到端」报告。
 //
-// 口径严格对齐产品：调用方式与 runner 一致（cwd=项目根、`-xelatex -outdir=tmp -synctex=1
+// 口径对齐 latexmk 时代的 runner（cwd=项目根、`-xelatex -outdir=tmp -synctex=1
 // -interaction=nonstopmode`），不额外加产品没传的参数。
+// ⚠ 历史基线：ADR-0015 之后产品/runner 已是内嵌 Tectonic，判现行实现请用 `bench-embedded.mjs`
+// （scripts/README.md「历史入口」）。
 //
 // 三个耗时指标：
 //   cold_ms  删 tmp/ 与 PDF 后首跑        —— 「首编总耗时」（㉉5 超时默认值的直接输入）
@@ -66,7 +68,7 @@ const BUDGET = {
 
 // ---------------------------------------------------------------- latexmk
 
-/** 与 src-tauri/runner 一致的一次编译；返回 {ms, code, timeout}。 */
+/** 与 latexmk 时代 src-tauri/runner 一致的一次编译（历史）；返回 {ms, code, timeout}。 */
 function compileOnce(tier) {
   const t0 = process.hrtime.bigint();
   const r = spawnSync(
