@@ -11,7 +11,7 @@
 - **涉及内嵌引擎的构建都需要 vcpkg**：`latteset-tectonic` 是 `src-tauri` 与 `crates/latteset-server` 的**非可选依赖**，不是"发布构建才带"的变体（core/infra 两层无 C 链依赖，可 `cargo test -p` 直跑）。`npm run tauri dev/build`、`cargo check/test -p latteset-server/-p latteset`、CI 默认 Windows 档、CLI 构建全部要过 §2 的环境前置。
 - **不启动外部进程、不读用户 TeX Live**：biber / makeindex / glossaries **不会**被自动运行（biber 的实测口径见 §4.3）。产品**没有回退形态**——bundle/缓存配置错误走 runner 的显式失败文案，不悄悄降级。
 - **ADR-0010 的第二落点**：`latteset-infra` 仍是默认依赖图里文件系统与进程的唯一落点；本 crate 是**外部依赖与 C 链的第二个落点**（ADR-0012 的 X-5 例外登记，见 §7）。
-- **随包分发（③段，ADR-0016 候选 A）**：产品默认 bundle = **随包精简宏包集**（`src-tauri/resources/tectonic-bundle.zip`，517 文件 / 30.43 MiB zip / digest `9e8c63ca…`）⇒ **离线开箱**；在线完整集 / 本地目录是用户显式选项。许可材料随安装包（`licenses/`，308 文件 / 48.95 MiB）。**最终安装包（T19 实测）：NSIS 88.46 MiB / MSI 109.63 MiB ≤200 MB**。细节见 §2.1、§4.5。
+- **随包分发（③段，ADR-0016 候选 A）**：产品默认 bundle = **随包精简宏包集**（`src-tauri/resources/tectonic-bundle.zip`，512 文件 / 30.29 MiB zip / digest `92ed2da2…`）⇒ **离线开箱**；在线完整集 / 本地目录是用户显式选项。许可材料随安装包（`licenses/`，308 文件 / 48.95 MiB）。**最终安装包（T19 实测）：NSIS 88.46 MiB / MSI 109.63 MiB ≤200 MB**。细节见 §2.1、§4.5。
 
 ## 2. 构建入口（唯一）
 
@@ -33,19 +33,19 @@
 - **本机 DSH 会话的额外一步**：若工作区被沙箱打了 **Low 完整性标签**（现象是 `cl.exe D8050` / `lib.exe LNK1104`），必须把 `TMP`/`TEMP` 指到工作区内目录再跑构建：`$env:TMP=$env:TEMP='<repo>\src-tauri\target\.tmp'`。根因、`icacls` 彻底修法与绕法见 [troubleshooting.md](../troubleshooting.md)「D8050 / LNK1104」条。**CI 与普通终端没有这个标签，不需要这一步。**
 - **构建代价（三项 `[未测]`）**：干净机器冷/热墙钟、峰值内存、安装包体积增量均未测；CI 内嵌档冷构建记录为 +15–20 min，靠 `rust-cache` 与 `installed/` 缓存缓解（见 `.github/workflows/ci.yml` 的 `build-windows`）。
 
-**CI**：四个 job 按 `changes` 档位门控（纯文档全跳 / 纯前端只 Linux / 其余全量，见 [CONTRIBUTING.md](../../CONTRIBUTING.md)「CI 分层运行」）；Windows 默认档就是内嵌档，拆成**两个并行作业**——共用 composite action [.github/actions/setup-vcpkg-tectonic](../../.github/actions/setup-vcpkg-tectonic/action.yml) 的 vcpkg 六端口前置（checkout 钉 rev → bootstrap → freetype 镜像补丁 → 缓存 `installed/`+`downloads/` → 装端口）：`build-windows-tests` 只跑 `-Mode test`（全仓 Rust，纯 cargo 无需 npm）；`build-windows` 走 `-Mode check` → **无条件构建 release CLI**（`-Mode cli`；它是代表集 bundle 生成与离线首编的共同前置，T22 B2，**不得**塞回缓存分支）→ 代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）→ `make-bundle.mjs` 打产品 zip + 自校验 → **离线首编验收**（坏代理 + 随包 zip + `validate-pdf`）→ `-Mode tauri build` → **安装包体积门禁 ≤200 MB**。**不再有** `build-windows-tectonic-lib` 窄触发档（D5）。Ubuntu 档只跑前端 + core/infra（server 已非可选内嵌，Linux 不跑 server，R11 决策）。
+**CI**：四个 job 按 `changes` 档位门控（纯文档全跳 / 纯前端只 Linux / 其余全量，见 [CONTRIBUTING.md](../../CONTRIBUTING.md)「CI 分层运行」）；Windows 默认档就是内嵌档，拆成**两个并行作业**——共用 composite action [.github/actions/setup-vcpkg-tectonic](../../.github/actions/setup-vcpkg-tectonic/action.yml) 的 vcpkg 六端口前置（checkout 钉 rev → bootstrap → freetype 镜像补丁 → 缓存 `installed/`+`downloads/` → 装端口）：`build-windows-tests` 只跑 `-Mode test`（全仓 Rust，纯 cargo 无需 npm）；`build-windows` 走 `-Mode check` → **无条件构建 release CLI**（`-Mode cli`；它是代表集 bundle 生成与离线首编的共同前置，T22 B2，**不得**塞回缓存分支）→ 代表集缓存/重建（`test_file/tectonic-bundle`，digest `92ed2da2…`；未命中则 `gen-bench-bundle.mjs` 重建）→ `make-bundle.mjs` 打产品 zip + 自校验 → **离线首编验收**（坏代理 + 随包 zip + `validate-pdf`）→ `-Mode tauri build` → **安装包体积门禁 ≤200 MB**。**不再有** `build-windows-tectonic-lib` 窄触发档（D5）。Ubuntu 档只跑前端 + core/infra（server 已非可选内嵌，Linux 不跑 server，R11 决策）。
 
 ### 2.1 打包 / 分发入口（③段）
 
 | 命令 | 作用 |
 |---|---|
-| `node scripts/gen-bench-bundle.mjs --phase=all` | 从上游 `default_bundle_v33.tar` 按需取文件生成/合并 `test_file/tectonic-bundle`（517 文件、`SHA256SUM`、digest `9e8c63ca…`）；覆盖六档 + beamer + biblatex/bibtex + Fandol 四款 + lmodern 全字号（**测试夹具，不入库**） |
-| `node scripts/make-bundle.mjs --max-zip-mb=120` + `--verify` | 把源目录打成**确定性** `src-tauri/resources/tectonic-bundle.zip`（30.43 MiB；同输入同 zip），自校验 + raw zip 体积门禁 |
+| `node scripts/gen-bench-bundle.mjs --phase=all` | 从上游 `default_bundle_v33.tar` 按需取文件生成/合并 `test_file/tectonic-bundle`（512 文件、`SHA256SUM`、digest `92ed2da2…`）；覆盖六档 + beamer + biblatex/bibtex + Fandol 四款 + lmodern 全字号（**测试夹具，不入库**） |
+| `node scripts/make-bundle.mjs --max-zip-mb=120` + `--verify` | 把源目录打成**确定性** `src-tauri/resources/tectonic-bundle.zip`（30.29 MiB；同输入同 zip），自校验 + raw zip 体积门禁 |
 | `node scripts/make-notices.mjs --check` / `--collect` | 许可资源离线一致性复核（CI 门禁）/ 换 bundle 后重采集 `src-tauri/resources/licenses/` |
 | `npm run tauri:build` | 唯一发布入口：wrapper 先跑 `make-bundle.mjs`（打 zip + `--verify` 自校验），再 `npx tauri build`（NSIS + MSI）；`make-notices.mjs --check` 由 CI 独立执行、本地不跑 |
 
 - **随包资源**（`tauri.conf.json` `bundle.resources`）：`resources/tectonic-bundle.zip` → 安装目录 `tectonic-bundle.zip`（运行时 `<resource_dir>/tectonic-bundle.zip`）；`resources/licenses` → 安装目录 `licenses/`。`.fmt` **不随包**（首启预热生成，见 §4.6）。
-- **安装包体积（本机 2026-11-21 T19 终版实测）**：NSIS **92,755,399 B = 88.46 MiB**、MSI **114,954,456 B = 109.63 MiB**，均 ≤ 200 MB 产品上限（含随包 zip 30.43 MiB + `licenses/` 解包 48.95 MiB）。CI 在打包后自动打印并硬门禁 ≤200 MB。
+- **安装包体积（本机 2026-11-21 T19 终版实测）**：NSIS **92,755,399 B = 88.46 MiB**、MSI **114,954,456 B = 109.63 MiB**，均 ≤ 200 MB 产品上限（含随包 zip 30.29 MiB + `licenses/` 解包 48.95 MiB）。CI 在打包后自动打印并硬门禁 ≤200 MB。
 - ⚠ **Windows verbatim 路径坑**：release 下 `resource_dir()` 返回 `\\?\E:\…` 长路径形态，`path_to_file_url` 必须**先剥 `\\?\` / `\\.\` / `\\?\UNC\`** 再拼 `file://`；否则上游 `Url::to_file_path()` 失败（`failed to parse local path`）⇒ 预热与默认离线编译整体不可用（T19 阻断回归，含单测 + `Shipped` 真编）。
 
 ## 3. 装配点
@@ -96,7 +96,7 @@
 - **页哈希恒可用**（XDV 在捕获表里）：`page_hashes` 喂 `core::xdv`，缓存名固定 `tmp/<stem>.tectonic.pages`；**空表仍只表示"无法判定"**（XDV 缺失/损坏）⇒ 前端全量刷新，不能当死代码删。
 - **A 闸门（PDF 复用）在 T17 扩到 Full**：判据 = 页哈希逐页相同 **且** 磁盘 PDF 身份未变（`tmp/<stem>.tectonic.pdfid`，`{len, mtime_ns}` + 版本行 `v1`）⇒ 跳过 XDV→PDF 与拷贝。缺失/损坏/页数页序变/PDF 被手改/被删 ⇒ 保守转换一次。T17 A/B：`noop` 六档 **−7.9%…−51.6%**（convert 归零）；这是"内容没变的编辑/重复 Full"的快速路径。
 - **bundle 三类**：目录 → `DirBundle`（必须自带 `SHA256SUM`，裸 TeX Live 目录不能直接用）、`.zip` → ZipBundle、`.ttb` → TTBFsBundle，其他扩展名 → `None`；空目录会被静默当合法 bundle（`file_count=0`）⇒ 产品侧自校验 + 分类文案。`-b <本地 .tar>` 不可用。
-- **③段随包精简集（默认来源）**：`zip` 30.43 MiB / 517 文件 / digest `9e8c63ca…`，覆盖六档基线文档集 + beamer + biblatex/bibtex（biblatex 可载入；内嵌不跑外部 biber）+ 中文默认（ctex + Fandol 四款）+ lmodern 5–17pt + tikz/pgf + 常用包。**不是完整 TeX Live** ⇒ 缺包给"切在线完整集 / 补本地目录 bundle"的可行动诊断，**不静默回退**（ADR-0016 决策 2）。完整默认 bundle ≈ 2.88 GB，不随包。
+- **③段随包精简集（默认来源）**：`zip` 30.29 MiB / 512 文件 / digest `92ed2da2…`，覆盖六档基线文档集 + beamer + biblatex/bibtex（biblatex 可载入；内嵌不跑外部 biber）+ 中文默认（ctex + Fandol 四款）+ lmodern 5–17pt + tikz/pgf + 常用包。**不是完整 TeX Live** ⇒ 缺包给"切在线完整集 / 补本地目录 bundle"的可行动诊断，**不静默回退**（ADR-0016 决策 2）。完整默认 bundle ≈ 2.88 GB，不随包。
 - **许可资源随包**：`licenses/`（THIRD-PARTY-NOTICES + 261 份许可文本 + Fandol Corresponding Source + TL patch + 可复核清单，解包 48.95 MiB），`make-notices.mjs --check` 进 CI；许可结论见 [tectonic-licensing.md](./tectonic-licensing.md) §8（G-L1..L9 全绿，残余风险 R-L10）。
 - **format**：键 = bundle digest（`{digest}-latex-33.fmt`，换 bundle 必换文件），落点 `<cache>/formats/`；算不出缓存落点显式报错，**不落项目目录**。缓存目录无进程间锁，产品侧按缓存目录串行化（引擎全局锁天然串行）。
 - **确定性**：库内**禁止** `build_date_from_env`、**必须**显式 `build_date(SystemTime::now())`；"PDF 逐字节相等"不得作为 Tectonic 档的断言（元数据/加密层不可控）。
@@ -112,7 +112,7 @@
 
 **风险**：
 
-- **bundle 分发（③段已落地，ADR-0016 候选 A）**：默认随包精简集（30.43 MiB / 517 文件）⇒ 离线开箱；完整 bundle ≈2.88 GB 不随包；缺包走"显式切在线完整集 / 补本地 bundle"通道（**不静默回退**）。**残余风险 R-L10**：Fandol 源码取自社区镜像、**未做"源码 → OTF"重建验证**（需 Adobe AFDKO）；已如实登记在许可审计 §8.6，不阻断发包。
+- **bundle 分发（③段已落地，ADR-0016 候选 A）**：默认随包精简集（30.29 MiB / 512 文件）⇒ 离线开箱；完整 bundle ≈2.88 GB 不随包；缺包走"显式切在线完整集 / 补本地 bundle"通道（**不静默回退**）。**残余风险 R-L10**：Fandol 源码取自社区镜像、**未做"源码 → OTF"重建验证**（需 Adobe AFDKO）；已如实登记在许可审计 §8.6，不阻断发包。
 - **构建面变重**：涉及内嵌引擎的构建（workspace 级、`tauri dev/build`、`lib:*`、CI Windows 档）都需要 vcpkg + 六端口；缺一个 port 即整仓构建硬失败（core/infra 两层无 C 链依赖）。构建代价三项（干净机器冷/热墙钟、峰值内存）`[未测]`。
 - **没有回退形态**：内嵌引擎的 bug 没有"切回子进程"的逃生门；C 层 abort/panic 不可树杀，取消延迟如实写进 UI。
 - **U-14（子目录 `\include` + 中文路径）**：T9 内嵌形态已跑绿，T19 在**随包集内**复验（中文根文件名 + `章节/` `\include`，exit 0 / 3 页 / 0 个 U+FFFD，产品自建 `tmp/章节/*.aux`）；CI 夹具仍待补。

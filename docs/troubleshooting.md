@@ -566,7 +566,7 @@ Get-ChildItem src -Recurse -Filter *.vue | ForEach-Object {
 
 ## 实验室的精简 bundle 不含 `beamer.cls`：选「幻灯片」会编不过（**历史**；③段已修）
 
-> **③段（2026-11-20）更新**：随安装包的产品精简集已覆盖 `beamer.cls`/`ctexbeamer`/`biblatex`/`lmroman5–17`/Fandol 四款（517 文件，见 [dev/testing.md](./dev/testing.md) 的离线首编验收与 `test_file/phase3/BUNDLE.md`）——本节描述的"424 文件夹具缺 beamer"只适用于**历史实验室夹具**；若现在仍见到 `File 'beamer.cls' not found`，说明内置集缺失/损坏或用了自备旧 bundle，按下面两条新条目处理。
+> **③段（2026-11-20）更新**：随安装包的产品精简集已覆盖 `beamer.cls`/`ctexbeamer`/`biblatex`/`lmroman5–17`/Fandol 四款（512 文件，见 [dev/testing.md](./dev/testing.md) 的离线首编验收与 `test_file/phase3/BUNDLE.md`）——本节描述的"424 文件夹具缺 beamer"只适用于**历史实验室夹具**；若现在仍见到 `File 'beamer.cls' not found`，说明内置集缺失/损坏或用了自备旧 bundle，按下面两条新条目处理。
 
 **症状（历史）**：向导里选「幻灯片」建出的骨架，在本机（引擎 = 内嵌 Tectonic + `LATTESET_TECTONIC_BUNDLE=test_file/tectonic-bundle`）编译**失败得很快（0.35 s）**，错误列表一条 `! LaTeX Error: File 'beamer.cls' not found.`。
 
@@ -588,7 +588,7 @@ Get-ChildItem src -Recurse -Filter *.vue | ForEach-Object {
 
 **症状**：`内置宏包集文件不存在：<资源目录>/tectonic-bundle.zip`（或"打开失败/无法识别"），编译立即失败。
 
-**原因**：安装包应该带 `tectonic-bundle.zip`（NSIS/MSI 资源，30.43 MiB）。文件被杀毒软件隔离、被手动删除、或安装包打包漏了都会这样；**不会**自动改用网络（决策 2）。
+**原因**：安装包应该带 `tectonic-bundle.zip`（NSIS/MSI 资源，30.29 MiB）。文件被杀毒软件隔离、被手动删除、或安装包打包漏了都会这样；**不会**自动改用网络（决策 2）。
 
 **处理**：① 重新安装/修复安装；② 或在「设置 → 引擎 → 宏包集来源」显式切到「在线完整」或本地目录；③ 开发构建（`tauri dev`）会回退仓库内产物（`src-tauri/resources/tectonic-bundle.zip` 或 `test_file/tectonic-bundle`），若都没有才用在线兜底。
 

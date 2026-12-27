@@ -93,6 +93,10 @@ function collect() {
   // ---- 1) meta（版本锚点 = G-L9 的 diff 点）
   const zipBytes = existsSync(BUNDLE_ZIP) ? statSync(BUNDLE_ZIP).size : null;
   const bundleSum = readFileSync(join(BUNDLE_DIR, "SHA256SUM"), "utf8").trim();
+  // 文件数/字节数从 bundle 实内容派生（不再硬编码；SHA256SUM 是 digest 载体，不计入文件数）
+  const bundleNames = walk(BUNDLE_DIR).filter((n) => n !== "SHA256SUM");
+  const bundleFiles = bundleNames.length;
+  const bundleUncompressedBytes = bundleNames.reduce((s, n) => s + statSync(join(BUNDLE_DIR, n)).size, 0);
   const product = existsSync(join(ROOT, "test_file", "phase3", "product-bundle.json"))
     ? readJson(join(ROOT, "test_file", "phase3", "product-bundle.json"))
     : null;
@@ -103,8 +107,8 @@ function collect() {
     bundle: {
       product: "src-tauri/resources/tectonic-bundle.zip",
       digest: bundleSum,
-      files: 517,
-      uncompressedBytes: 54550792,
+      files: bundleFiles,
+      uncompressedBytes: bundleUncompressedBytes,
       zipBytes,
       zipSha256: product?.zipSha256 ?? null,
       source: "https://relay.fullyjustified.net/default_bundle_v33.tar",
@@ -125,7 +129,7 @@ function collect() {
     .sort((a, b) => a.name.localeCompare(b.name));
   writeJson(join(DATA, "bundle-packages.json"), {
     note:
-      "TL 2026 tlpdb 按 basename 映射随包代表集（517 文件）；license 取 catalogue-license。同名文件可能命中多个包 ⇒ 全部列出（audit 脚本口径）；10 个无归属文件见 unmatched-files.json。",
+      `TL 2026 tlpdb 按 basename 映射随包代表集（${bundleFiles} 文件）；license 取 catalogue-license。同名文件可能命中多个包 ⇒ 全部列出（audit 脚本口径）；10 个无归属文件见 unmatched-files.json。`,
     mappedAt: new Date().toISOString(),
     bundleDigest: bundleSum,
     packageCount: packages.length,
@@ -691,6 +695,16 @@ function check() {
   }
   for (const t of readJson(join(DATA, "license-texts.json")).texts) {
     if (t.file && !existsSync(join(LIC_ROOT, t.file))) throw new Error(`缺许可文本：${t.file}`);
+  }
+  // 随包 bundle 一致性：bundle 存在（通常仅 CI build-windows 生成）时，校验 meta 记录的 digest 与实 SHA256SUM 一致；
+  // 本地 bundle 不入库、缺席则跳过，避免误报（这是「NOTICE 描述了错误 bundle 却 --check 通过」的根因补丁）
+  const bundleSumPath = join(BUNDLE_DIR, "SHA256SUM");
+  if (existsSync(bundleSumPath)) {
+    const meta = readJson(join(DATA, "meta.json"));
+    const actualSum = readFileSync(bundleSumPath, "utf8").trim();
+    if (meta.bundle.digest !== actualSum) {
+      throw new Error(`bundle digest 不一致：meta.json 记录 ${meta.bundle.digest}，实 SHA256SUM 为 ${actualSum}（重采集并重生成 licenses）`);
+    }
   }
   log(
     `--check 通过：NOTICE ${actual.length} B；licenses 共 ${manifest.totalFiles} 文件 / ` +
