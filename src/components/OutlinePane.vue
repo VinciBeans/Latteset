@@ -25,7 +25,7 @@ const rows = computed<Row[]>(() => {
   return out;
 });
 
-/** 层级 → 小标签（part 用 °，书类 chapter=章，其余 §/¶ 递进）。 */
+/** 层级 → 小标签（part 用「部」，书类 chapter=章，其余 §/§§/§§§/¶/¶¶ 递进）。 */
 const LEVEL_TAG: Record<number, string> = {
   0: "部",
   1: "章",

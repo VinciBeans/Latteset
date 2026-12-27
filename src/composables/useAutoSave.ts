@@ -19,7 +19,7 @@ export function useAutoSave() {
     timer = setTimeout(run, debounce);
   }
 
-  /** 到点：保存全部脏文件（modules.md §5.1 触发链），成功才清脏。 */
+  /** 到点：保存全部脏文件（modules.md §7 触发链），成功才清脏。 */
   async function run() {
     const paths = [...editor.dirty];
     if (paths.length === 0) return;

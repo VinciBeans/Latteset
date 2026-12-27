@@ -397,7 +397,7 @@ function toggleRuntimeNotice(i: number) {
   font-weight: 600;
 }
 /* 提示 chip（形状照 .open-error）：info 中性、warning 琥珀。
-   设置里的一次性提示点击 = dismiss_notice 写盘；运行时提示点击 = 清空（虚线框提示"不落盘"）。 */
+   设置里的一次性提示点击 = dismiss_notice 写盘；运行时提示点击 = 展开全文（C-02）、不清空（虚线框提示"不落盘"）。 */
 .notice {
   cursor: pointer;
   max-width: 30%;

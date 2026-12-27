@@ -1,6 +1,6 @@
 <!-- ErrorList（modules.md §9.4）：错误条目 + 点击跳转源码。
    去重/截断（modules.md §12 后置项）：同源错误（文件 + 首行消息相同）聚合为一条并显示 ×N；
-   不同源最多展示 MAX_DISPLAY 组，超出提示隐藏数量（xelatex 错误雪崩时几十条同源错误不再刷屏）。
+   不同源最多展示 MAX_DISPLAY 组，超出提示隐藏数量（错误雪崩时几十条同源错误不再刷屏）。
    诊断（roadmap ④）：条目带 diagnosis 时优先展示「原因 + 怎么改」两行，原始 .log 消息降到 title 提示；
    无诊断则退回原文首行（宁可不说，也不瞎说）。 -->
 <script setup lang="ts">

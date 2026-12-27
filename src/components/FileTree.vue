@@ -172,7 +172,7 @@ async function onWizardConfirm(payload: { lang: DocLanguage; kind: DocKind; titl
   }
 }
 
-/** 新建目录（roadmap ㊺ 待办②）：落盘 → 刷新树 → 展开**它的父目录**（否则新目录藏在收起的目录里）。 */
+/** 新建目录（roadmap ㊺，已落地）：落盘 → 刷新树 → 展开**它的父目录**（否则新目录藏在收起的目录里）。 */
 async function createDirectory(target: string) {
   if (!project.project) return;
   const root = project.project.root.replace(/[\\/]+$/, "");
@@ -432,7 +432,7 @@ const tree = computed(() => {
   return q ? filterTree(base, q) : base;
 });
 
-/** 搜索结果计数（给搜索栏右侧显示"命中 N 项"，空结果要能一眼看出来）。 */
+/** 搜索结果计数（搜索栏下方独立一行显示"N 个文件匹配"，空结果要能一眼看出来）。 */
 const hitCount = computed(() => {
   if (!searching.value) return project.tree.length;
   let n = 0;

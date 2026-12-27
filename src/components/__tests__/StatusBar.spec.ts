@@ -1,7 +1,7 @@
 // StatusBar 单测：锁 ADR-0015 之后状态栏的两件事——
 // ① 引擎名是常量 Tectonic（不读设置、不拉清单）；形态位已随 v3 删除，状态栏不再显示形态；
 // ② 两套提示 chip：`Settings.notices`（持久，点击 dismiss_notice 写盘）与
-//    `compile-notice` 落进 noticesStore 的运行时提示（非持久，点击清空）。
+//    `compile-notice` 落进 noticesStore 的运行时提示（非持久，点击展开全文不清空（C-02））。
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";

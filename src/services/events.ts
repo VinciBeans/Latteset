@@ -39,7 +39,7 @@ export function subscribeEvents(): () => void {
       useCompileStore().setLiveErrors(e.payload);
     }),
     // 编译期的**运行时**提示（如"文档调用了 biber，但本机缺失或版本不匹配"）：不是错误、不改 phase，
-    // 只进 noticesStore（状态栏渲染；用户点掉才清，页面切换与编译成功都不清）。
+    // 只进 noticesStore（状态栏渲染；点击仅展开全文不销毁（C-02），页面切换与编译成功都不清）。
     events.compileNotice.listen((e) => {
       useNoticesStore().push(e.payload.message);
     }),
