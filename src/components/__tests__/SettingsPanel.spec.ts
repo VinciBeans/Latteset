@@ -72,8 +72,8 @@ async function openTab(w: ReturnType<typeof mount>, label: string) {
 
 /**
  * 面板假定 store 已由 App 初始化过 ⇒ 这里直接把设置塞进 store，再挂载。
- * `tab` 显式指定要看哪一页：`activeTab` 是**模块级**状态（故意跨开关保留），
- * 所以每个用例都必须自己声明，否则会串味。
+ * `tab` 显式指定要看哪一页：`activeTab` 是组件内状态（每次挂载都回到「外观」），
+ * 所以每个用例都要经 mountPanel 的 openTab 显式点到目标页。
  */
 async function mountPanel(bundle: string | null = null, tab = "引擎（Tectonic）") {
   stored = freshSettings(bundle);

@@ -148,7 +148,7 @@ function submitRename() {
 </template>
 
 <script lang="ts">
-// script setup 里递归引用自身：通过 defineOptions 命名
+// script setup 里递归引用自身：靠这个普通 <script> 块的 export default { name } 命名
 export default { name: "FileTreeItem" };
 </script>
 

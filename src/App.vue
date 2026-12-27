@@ -33,7 +33,7 @@ const settings = useSettingsStore();
 const compile = useCompileStore();
 const outline = useOutlineStore();
 const autoSave = useAutoSave();
-// 空闲收敛（roadmap ㉘）：草稿编译后停手 2s 补一次完整 latexmk，追上目录/引用页码
+// 空闲收敛（roadmap ㉘）：草稿编译后停手 2s 补一次完整编译（内嵌 Tectonic Full），追上目录/引用页码
 const idleConvergence = useIdleConvergence();
 // 主题（roadmap ⑩）：设置 → `<html data-theme>` + Monaco。首帧那份由 index.html 的内联脚本给，
 // 设置读回来后再 sync 一次覆盖（首帧的来源可能过期）。
