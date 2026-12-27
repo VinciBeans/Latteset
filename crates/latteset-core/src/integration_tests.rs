@@ -88,7 +88,7 @@ async fn open_detect_compile_full_chain() {
     assert_eq!(runner.calls()[0].root_file, PathBuf::from("proj/main.tex"));
 }
 
-/// 场景 2：多候选根文件 → 探测返回 Multiple（前端弹窗后手动覆盖，modules.md §5.4）。
+/// 场景 2：多候选根文件 → 探测返回 Multiple（前端弹窗后手动覆盖，modules.md §3.4）。
 #[tokio::test]
 async fn multi_candidate_then_manual_override() {
     let mut fs = FakeFS::new();
@@ -139,7 +139,7 @@ async fn continuous_typing_merges_to_latest() {
     let (handle, scheduler) = Scheduler::create(runner.clone(), event_log_emitter(log.clone()));
     tokio::spawn(scheduler.run());
 
-    // 模拟输入停顿间的三次自动保存（modules.md §5.1 触发链）
+    // 模拟输入停顿间的三次自动保存（modules.md §7 触发链）
     for _ in 0..3 {
         let req = compile_request_for_change(
             ComposeContext { project: &project, settings: &settings },
@@ -271,7 +271,7 @@ async fn abort_then_manual_compile() {
 /// 场景 6：信息局部性检验——外部修改不经过前端也能触发（watch 路径 = compose 路径）。
 #[tokio::test]
 async fn external_edit_triggers_same_path() {
-    // 前端自动保存与外部编辑器修改在架构上是同一路径（modules.md §5.1/ADR-0007）：
+    // 前端自动保存与外部编辑器修改在架构上是同一路径（modules.md §7/ADR-0007）：
     // 都是"磁盘变化 → compose → 请求"。此处验证 compose 对"外部文件"（非前端打开）同样产出请求。
     let project = ProjectState {
         root: PathBuf::from("proj"),

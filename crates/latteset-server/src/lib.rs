@@ -76,7 +76,7 @@ pub struct MathPreview {
     pub key: String,
     /// 片段产物（`<项目>/tmp/snippet/<键>/main.pdf`）。
     pub pdf_path: Option<String>,
-    /// `auto` = 悬停即编译；`button` = 首次片段编译 > 3 s（外部工具等），该项目退回按钮式。
+    /// `auto` = 悬停即编译；`button` = 首次片段编译 > 3 s（多为冷启动/首次 bundle 缓存），该项目退回按钮式。
     pub mode: String,
     /// 失败原因（**不留白**：公式排不出来时给一句话）。
     pub message: Option<String>,

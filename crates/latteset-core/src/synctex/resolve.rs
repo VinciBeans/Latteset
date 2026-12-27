@@ -129,7 +129,7 @@ pub fn pdf_path_for_root(root: &Path, root_file: Option<&Path>) -> PathBuf {
     root.join(format!("{stem}.pdf"))
 }
 
-/// `.synctex.gz` 所在路径（latexmk `-outdir=tmp`，见 infra runner）。
+/// `.synctex.gz` 所在路径（内嵌引擎 OUT_DIR=tmp，runner 镜像产物到 tmp/）。
 pub fn synctex_data_path(root: &Path, root_file: Option<&Path>) -> PathBuf {
     let stem = root_file
         .and_then(|f| f.file_stem())

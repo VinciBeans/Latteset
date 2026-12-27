@@ -48,7 +48,7 @@ const RETRY_BACKOFF: [Duration; 3] = [
 ];
 
 impl SyncTexCli {
-    /// synctex 数据目录：PDF 在项目根（拷贝版），.synctex.gz 在 tmp/（latexmk -outdir）。
+    /// synctex 数据目录：PDF 在项目根（拷贝版），.synctex.gz 在 tmp/（内嵌 Tectonic 产物镜像到 tmp/）。
     /// `-d` 参数告诉 synctex 去哪里找数据文件（2026-08 实测必需）。
     fn synctex_dir(pdf: &Path) -> std::path::PathBuf {
         pdf.parent().unwrap_or(Path::new(".")).join("tmp")

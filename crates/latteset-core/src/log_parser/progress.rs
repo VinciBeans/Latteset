@@ -15,7 +15,7 @@ static PAGE_MARKER: LazyLock<regex::Regex> =
 
 /// 已排版出的最大页码；日志里没有任何页输出时返回 `None`。
 ///
-/// 语义是"**至少**排到了第 N 页"：日志按缓冲落盘，被树杀时可能丢掉最后一段输出。
+/// 语义是"**至少**排到了第 N 页"：日志按缓冲落盘，取消/超时中止时可能丢掉最后一段输出。
 pub fn pages_typeset(log: &str) -> Option<u32> {
     PAGE_MARKER
         .captures_iter(log)

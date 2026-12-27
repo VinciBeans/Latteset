@@ -21,7 +21,7 @@ use crate::{ServerError, Session};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// 服务端支持的协议版本（客户端请求版本不在表内时回退到最新支持的）。
+/// 服务端支持的协议版本（客户端请求版本不在表内时回退到 `DEFAULT_PROTOCOL_VERSION`（2024-11-05，表内最旧））。
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 

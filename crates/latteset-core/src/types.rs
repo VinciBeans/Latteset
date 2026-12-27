@@ -30,9 +30,9 @@ pub const ENGINE_ID: &str = "tectonic";
 /// 且 UI 需提示"引用待更新"（见 design.md §延迟预算实测附节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompileKind {
-    /// 单趟直调引擎：快，但引用/目录可能落后一趟。编辑期使用。
+    /// 草稿趟（Quick）：快，但引用/目录可能落后一趟。编辑期使用。
     Quick,
-    /// 完整 latexmk：多趟收敛 + bibtex/biber/索引。首编、手动编译、空闲收敛使用。
+    /// 完整编译：多趟收敛 + 内建 bibtex。首编、手动编译、空闲收敛使用。
     Full,
 }
 
@@ -228,7 +228,7 @@ pub struct CompileRequest {
     pub project_root: PathBuf,
     pub timeout: Duration,
     /// 编译强度（roadmap ㉘）：编辑触发 = Quick；首编/手动/空闲收敛 = Full。
-    /// runner 在 Quick 但**尚无构建产物**时会自动升级为 Full（见 infra::runner）。
+    /// Quick 请求在预算内收敛时按实际强度（Full）上报，见 latteset-tectonic runner。
     pub kind: CompileKind,
 }
 
@@ -237,9 +237,9 @@ pub struct CompileRequest {
 pub enum CompileOutcome {
     /// 成功且 PDF 已拷贝到项目根。
     ///
-    /// `kind` 是**实际执行**的强度（roadmap ㉘）：请求为 `Quick` 但项目尚无构建产物时，
-    /// runner 会自动升级为 `Full`（否则引用全是 `??`）。状态事件据此报 `draft`，
-    /// 只有真跑了单趟才提示"引用待更新"。
+    /// `kind` 是**实际执行**的强度（roadmap ㉘）：`Quick` 请求在预算内收敛就按
+    /// `Full` 上报（否则引用全是 `??`）。状态事件据此报 `draft`，
+    /// 未收敛（仍是 `Quick`）才提示"引用待更新"。
     Success {
         pdf_path: PathBuf,
         kind: CompileKind,

@@ -21,7 +21,7 @@ fn is_hidden_or_tmp(path: &Path, root: &Path) -> bool {
 /// 编译**触发**规则：项目内**任何非忽略文件**的变化都算输入（roadmap ㉜），
 /// 但**排除本次编译自己写在项目根的产物**。
 ///
-/// 为什么不再只认 `.tex`：`.bib`/图片/`.cls`/`.sty` 都是 latexmk 的输入。实测（G1 报告 §5.1）
+/// 为什么不再只认 `.tex`：`.bib`/图片/`.cls`/`.sty` 都是引擎（现内嵌 Tectonic）的输入。实测（G1 报告 §5.1，**latexmk 时代**）
 /// 改被 `\bibliography` 引用的 `refs.bib` 时**全部 tmp 产物 mtime 纹丝不动** —— 用户"改了没反应"。
 ///
 /// 为什么必须排除自己的产物：根 `<stem>.pdf` 是每次编译写在**项目根**的
@@ -34,7 +34,7 @@ pub fn is_compile_trigger(path: &Path, root: &Path, root_file: Option<&Path>) ->
     if is_hidden_or_tmp(path, root) {
         return false;
     }
-    // 必须带扩展名：**目录不是 latexmk 的输入**，而 notify 在 Windows 上把目录的增删报成
+    // 必须带扩展名：**目录不是引擎的输入**，而 notify 在 Windows 上把目录的增删报成
     // `Create(Any)/Remove(Any)`（实测：建一个 `verify-dir-probe/` 走的就是 `Any`）⇒ 靠事件类型
     // 认不出来。LaTeX 的真实输入都带扩展名（`.tex/.bib/.sty/.cls/.png/.pdf/.eps/.csv`…），
     // 而无扩展名的文件（`README`/`Makefile`）不可能是输入。跨平台都成立，且不碰文件系统。
@@ -155,7 +155,7 @@ mod tests {
             "proj/thesis.cls",
             "proj/custom.sty",
             "proj/data.csv",
-            "proj/notes.md", // 非输入也触发：交给 latexmk 自己判定（精确失效见 ㉝）
+            "proj/notes.md", // 非输入也触发：交给引擎自己判定（精确失效见 ㉝）
         ] {
             assert!(is_compile_trigger(Path::new(p), root(), Some(rf)), "{p} 应触发");
         }

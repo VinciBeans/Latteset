@@ -1,4 +1,4 @@
-//! `TectonicLibRunner`：与 `LatexmkRunner` 同一个 [`CompileRunner`] trait 的**库形态**实现。
+//! `TectonicLibRunner`：内嵌（**库形态**）[`CompileRunner`] trait 的唯一实现（子进程档 `LatexmkRunner` 已随阶段②删除）。
 //!
 //! 调用序列 = 方案 §3.4 的路径 B 九步（逐步对应见 `run_engines` 里的注释）：
 //! 自持输出层 → `MinimalDriver` → `CoreBridgeLauncher` → `TexEngine` / `XdvipdfmxEngine`
@@ -27,8 +27,8 @@
 //!    **`Quick` 请求同样走这条判定**，只是多一道预算闸门（`QUICK_CONVERGENCE_BUDGET`）：
 //!    预算内收敛就按实际结果报 `Full`（编辑后直接是正确结果），超预算则停在草稿态、交给空闲收敛。
 //!    详见 [`crate::CONVERGENCE_SUPPORTED`]。
-//! 7. **PDF 落盘是原子替换**（t24 / V-05）：`{stem}.pdf.tmp` → `rename` 覆盖，与子进程档
-//!    `crates/latteset-infra/src/runner.rs:615-630` 同口径（失败清理临时文件、旧 PDF 不被截断）。
+//! 7. **PDF 落盘是原子替换**（t24 / V-05）：`{stem}.pdf.tmp` → `rename` 覆盖（失败清理临时文件、
+//!    旧 PDF 不被截断）；与原 infra 子进程 runner（已删除）同口径。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ impl TectonicLibRunner {
     }
 }
 
-/// 根文件相对项目根的名字（posix 分隔；与 infra `latexmk_input` 同口径）。
+/// 根文件相对项目根的名字（posix 分隔）。
 fn input_name(root_file: &Path, project_root: &Path) -> String {
     root_file
         .strip_prefix(project_root)
@@ -115,8 +115,8 @@ fn root_stem(root_file: &Path) -> String {
         .unwrap_or_else(|| "main".to_owned())
 }
 
-/// `.log` 文本 → 错误条目（与 infra 的 `entries_from_log` 同口径：终态含警告，
-/// 诊断走 core 的 `diagnose`）。库形态的日志来自**我们 I/O 层捕获的 `<stem>.log`**。
+/// `.log` 文本 → 错误条目（终态含警告，诊断走 core 的 `diagnose`）。
+/// 库形态的日志来自**我们 I/O 层捕获的 `<stem>.log`**。
 fn entries_from_log(text: &str, warnings: bool) -> Vec<ErrorEntry> {
     parse_log(text)
         .into_iter()
@@ -926,7 +926,8 @@ fn run_engines(
     let log_name = format!("{stem}.log");
     // 失败路径的源码版模板提示要读项目根；`project_root` 紧接着会被 `TectonicIo` 拿走。
     let project_root_for_hints = project_root.clone();
-    // 强度分档（㉘）：Quick = 单趟直调引擎（引用/目录落后一趟）；Full = 跑到中间产物稳定。
+    // 强度分档（㉘）：Quick = 预算内草稿（收敛就按实际报 Full，否则停草稿态、引用/目录落后一趟）；
+    // Full = 跑到中间产物稳定。
     let wants_full = matches!(requested_kind, CompileKind::Full);
 
     // ---- 流式出图（roadmap ㉞）：编译期把"已完成页"变成部分 PDF，写 `tmp/<stem>.preview.pdf` ----
@@ -1355,8 +1356,8 @@ fn run_engines(
                         ),
                     };
                 }
-                // V-05：**原子替换**（写 `{stem}.pdf.tmp` → `rename` 覆盖）——与子进程档
-                // `crates/latteset-infra/src/runner.rs:615-630` 同口径，失败时旧 PDF 保持完整。
+                // V-05：**原子替换**（写 `{stem}.pdf.tmp` → `rename` 覆盖），失败时旧 PDF 保持完整；
+                // 与原 infra 子进程 runner（已删除）同口径。
                 let pdf_tmp = pdf_dst.with_extension("pdf.tmp");
                 if let Err(e) =
                     std::fs::write(&pdf_tmp, pdf).and_then(|()| std::fs::rename(&pdf_tmp, &pdf_dst))
@@ -1446,7 +1447,7 @@ fn run_engines(
                 // - 否则（预算用尽、或文档要外部工具而我们跑不了）⇒ `Quick`，
                 //   由 ㉘ 的「引用待更新」+ 空闲收敛兜底。
                 kind: if converged { CompileKind::Full } else { CompileKind::Quick },
-                // 页级复用 A/B/C 的输入：与子进程档**同一个函数**、同一份 XDV 数据。
+                // 页级复用 A/B/C 的输入：同一份 XDV 数据（子进程档共用过同一函数，已删除）。
                 // 空表仍然只表示"无法判定"（XDV 缺失/损坏），前端按保守全量刷新。
                 page_hashes,
             }

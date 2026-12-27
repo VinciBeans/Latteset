@@ -15,7 +15,7 @@ export const commands = {
 	readFile: (path: string) => typedError<string, CmdError>(__TAURI_INVOKE("read_file", { path })),
 	saveAll: (files: FileContent[]) => typedError<null, CmdError>(__TAURI_INVOKE("save_all", { files })),
 	/**
-	 *  新建**单层**目录（roadmap ㊺ 待办②）：软件内建文件夹，不必跳出到资源管理器。
+	 *  新建**单层**目录（roadmap ㊺，已落地）：软件内建文件夹，不必跳出到资源管理器。
 	 * 
 	 *  路径校验与写文件同一条路（D8：`resolve_creatable_in_project` ⇒ 落点必须在项目根内，
 	 *  且**父目录已存在**——建多层属于上层策略，前端也不会给出带 `/` 的目录名）。

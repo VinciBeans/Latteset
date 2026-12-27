@@ -1,5 +1,5 @@
 //! 文档大纲（源结构树）——2026-09-03 从前端 `src/stores/outline.ts` + `src/texParse.ts` 下沉
-//! （docs/archive/cli-mcp-plan.md P1-4；docs/dev/modules.md §12「文档大纲」）。
+//! （docs/archive/cli-mcp-plan.md P1-4；docs/dev/modules.md §3.5「文档大纲」）。
 //!
 //! 目标：**与前端旧实现行为等价**（等价的判据 = 此处单测全部对拍旧实现用例），
 //! 前端 `get_outline` 命令只做传参（实时缓冲 + 兜底文件列表）与结果呈现。

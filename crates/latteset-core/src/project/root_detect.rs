@@ -46,10 +46,10 @@ fn extract_documentclass(content: &str) -> Option<String> {
     static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r"\\documentclass\s*(\[[^\]]*\])?\s*\{([^}]+)\}").expect("documentclass regex")
     });
-    RE.captures(content).map(|c| c[2].to_string())
+RE.captures(content).map(|c| c[2].to_string())
 }
 
-/// 候选 = 含 documentclass 且未被任何文件引用（modules.md §5.4）。
+/// 候选 = 含 documentclass 且未被任何文件引用（modules.md §3.4）。
 ///
 /// `read` 闭包按需读内容、用完即弃——任何文件内容不跨函数存活。
 pub fn find_candidates(
@@ -78,7 +78,7 @@ pub fn find_candidates(
         .collect()
 }
 
-/// 探测结果收敛（modules.md §5.4）：1 → Unique；>1 → Multiple（稳定排序）；0 → None。
+/// 探测结果收敛（modules.md §3.4）：1 → Unique；>1 → Multiple（稳定排序）；0 → None。
 pub fn resolve(mut candidates: Vec<RootCandidate>) -> RootResolution {    match candidates.len() {
         0 => RootResolution::None,
         1 => RootResolution::Unique(candidates.pop().unwrap().path),

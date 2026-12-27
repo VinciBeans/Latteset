@@ -28,7 +28,7 @@ pub struct ComposeContext<'a> {
 ///
 /// **强度 = Quick**（roadmap ㉘）：编辑期只要快速出图，引用/目录可能落后一趟；
 /// 由「空闲收敛」（前端在停手后调 `compile_request_manual`）与「首编」兜底正确性。
-/// 若项目尚无构建产物，runner 会把 Quick 自动升级为 Full（见 infra::runner）。
+/// Quick 请求在预算内收敛时按实际强度（Full）上报，见 latteset-tectonic runner。
 ///
 /// **决策日志**（roadmap ㉛）：不触发时把**原因**打出来（哪个条件没过），
 /// 否则用户只能看到"改了没反应"。
@@ -64,7 +64,7 @@ pub fn compile_request_for_change(ctx: ComposeContext<'_>, changed: &Path) -> Op
 /// 手动编译请求（compile_now 命令）：与文件变化同路径，只是不校验 changed。
 ///
 /// **强度 = Full**：用户主动点「编译」要的是正确结果；前端「空闲收敛」也复用它
-/// （多趟 + bibtex/biber/索引），这是 ㉘ 正确性的兜底。
+/// （多趟收敛 + 内建 bibtex），这是 ㉘ 正确性的兜底。
 pub fn compile_request_manual(ctx: ComposeContext<'_>) -> Option<CompileRequest> {
     let root_file = ctx.project.root_file.as_ref()?;
     Some(CompileRequest {
