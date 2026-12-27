@@ -215,7 +215,7 @@ async fn validate_in_project(state: &AppState, path: &Path) -> Result<PathBuf, C
         .map_err(|e| path_error(e, path, "路径"))
 }
 
-/// 根文件探测（modules.md §5.4）：收集 .tex → 读内容 → 候选收敛。
+/// 根文件探测（modules.md §3.4）：收集 .tex → 读内容 → 候选收敛。
 ///
 /// 抽成独立函数供两处复用：`open_project`（无覆盖时）与 `update_settings`
 /// （清除 root_file 覆盖时回到"自动探测"语义——必须与重新打开项目的结果一致）。
@@ -259,7 +259,7 @@ pub async fn open_project(folder: String, state: State<'_, AppState>) -> Result<
     *state.overrides.write().await = overrides;
     *state.settings.write().await = settings.clone();
 
-    // 根文件：手动覆盖优先；否则探测（modules.md §5.4）
+    // 根文件：手动覆盖优先；否则探测（modules.md §3.4）
     let (root_file, root_candidates) = match settings.root_file.clone() {
         Some(override_path) => {
             // 路径安全（D8）：root_file 覆盖解析后必须落在项目根内且为 .tex。
@@ -408,7 +408,7 @@ async fn save_content(state: &AppState, path: &Path, content: &str) -> Result<()
     Ok(())
 }
 
-/// 新建**单层**目录（roadmap ㊺ 待办②）：软件内建文件夹，不必跳出到资源管理器。
+/// 新建**单层**目录（roadmap ㊺，已落地）：软件内建文件夹，不必跳出到资源管理器。
 ///
 /// 路径校验与写文件同一条路（D8：`resolve_creatable_in_project` ⇒ 落点必须在项目根内，
 /// 且**父目录已存在**——建多层属于上层策略，前端也不会给出带 `/` 的目录名）。

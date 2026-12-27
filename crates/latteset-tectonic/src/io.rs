@@ -196,7 +196,7 @@ pub struct TectonicIo {
     /// 24 MB 的 `.fmt` 扔进用户项目。`None` ⇒ 不落盘（只在内存里用一次）。
     format_cache_dir: Option<PathBuf>,
     shared: SharedCapture,
-    /// 本层的输入请求流水（`ram:` / `disk:` / `bundle:` / `missing:` / `nobundle:` / `format:`）：
+    /// 本层的输入请求流水（`ram:` / `disk:` / `bundle:` / `mem:`（产物层） / `missing:` / `nobundle:` / `format:`）：
     /// 失败时用它给出"缺什么"的可读证据。与 runner 共享同一份（引擎借用本层后无法再取回）。
     requests: Arc<Mutex<Vec<String>>>,
     /// **协作式取消标志**（V-06）：置位后每个 I/O 入口立刻返回 [`CANCEL_MESSAGE`]。

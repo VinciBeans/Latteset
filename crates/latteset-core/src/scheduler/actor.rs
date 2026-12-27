@@ -492,7 +492,7 @@ mod tests {
 
     #[tokio::test]
     async fn quick_upgraded_to_full_reports_not_draft() {
-        // 请求是 Quick（编辑触发），但 runner 因「项目尚无构建产物」升级为 Full。
+        // 请求是 Quick（编辑触发），但 runner 在预算内收敛、按实际报了 Full。
         // 此时引用不回退，成功态必须报 draft=false——否则前端会提示"引用待更新"
         // 并多跑一次无意义的收敛，而实际输出已收敛（roadmap ㉘）。
         let (h, log, _) = setup(FakeRunner::with_results(vec![CompileOutcome::Success {

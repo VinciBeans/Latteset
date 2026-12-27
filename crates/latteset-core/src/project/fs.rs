@@ -50,14 +50,14 @@ pub trait FileSystem: Send + Sync {
 
     /// 路径是否存在（文件或目录）。
     ///
-    /// 用途（roadmap ㉘）：runner 判断"是否已有构建产物（`tmp/<stem>.aux`）"以决定
-    /// Quick 单趟能否成立——避免调用方绕过 trait 直接 `std::fs::metadata`。
+    /// 用途：runner 超时诊断用它判"首编还是增量"（`tmp/<stem>.aux` 在不在，
+    /// `TimeoutEvidence::first_build`）——避免调用方绕过 trait 直接 `std::fs::metadata`。
     async fn exists(&self, path: &std::path::Path) -> io::Result<bool>;
 
     /// 写入（覆盖）文本文件。父目录必须已存在——建目录属于上层策略。
     async fn write(&self, path: &std::path::Path, contents: &str) -> io::Result<()>;
 
-    /// 新建**单层**目录（roadmap ㊺ 待办②：软件内建文件夹，不必跳出到资源管理器）。
+    /// 新建**单层**目录（roadmap ㊺，已落地：软件内建文件夹，不必跳出到资源管理器）。
     ///
     /// 契约与 [`Self::write`] 一致：**父目录必须已存在**（建多层属于上层策略——命令面会用
     /// `resolve_creatable_in_project` 校验落点，那条判据也要求父目录存在）。

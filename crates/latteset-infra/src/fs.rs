@@ -28,7 +28,8 @@ pub struct TokioFs;
 
 #[async_trait]
 impl FileSystem for TokioFs {
-    /// 增量读（阶段 2）：seek 到 `offset` 再读到文件尾——编译期尾随 `.log` 时只读新增字节。
+    /// 增量读（阶段 2）：seek 到 `offset` 再读到文件尾。原消费者是子进程档的编译期 `.log` 尾随
+    /// （已删除）；内嵌形态的日志由 I/O 层镜像，目前无调用方。
     async fn read_appended(&self, path: &Path, offset: u64) -> io::Result<(String, u64)> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let mut file = tokio::fs::File::open(path).await?;
@@ -167,7 +168,7 @@ mod tests {
         );
     }
 
-    /// 建目录（roadmap ㊺ 待办②）：**单层**语义 —— 成功建出一个；已存在 ⇒ `AlreadyExists`
+    /// 建目录（roadmap ㊺，已落地）：**单层**语义 —— 成功建出一个；已存在 ⇒ `AlreadyExists`
     /// （命令面据此给"已存在同名文件或文件夹"）；父目录不存在 ⇒ 报错（不代建）。
     #[tokio::test]
     async fn create_dir_is_single_level_and_reports_existing() {

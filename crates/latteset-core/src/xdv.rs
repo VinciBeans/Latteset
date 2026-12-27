@@ -400,8 +400,8 @@ pub fn changed_pages(prev: Option<&[u64]>, cur: &[u64]) -> Vec<u32> {
 /// 哈希，读侧取不到 `v1` ⇒ `None` ⇒ 只退化**一轮**（该轮多转换一次 + 视窗全量重绘，随后写回新格式
 /// 即自愈），**不会**被误判成"逐页相同"。反向（回滚老二进制读新文件）同样只退化一轮。
 ///
-/// **口径只此一处定义**（2026-09 从 `latteset-infra` 提到 core）：两个 runner 都要用它 ——
-/// 子进程档在 `latteset-infra`，库形态档在 `latteset-tectonic`（按 ADR-0012 **不依赖 infra**）。
+/// **口径只此一处定义**（2026-09 从 `latteset-infra` 提到 core）：唯一 runner
+/// `latteset-tectonic` 用它（按 ADR-0012 **不依赖 infra**）。
 /// 漏写标记的代价是"永远首轮"，A 面每轮白跑 0.65–0.94 s，所以不允许两处各写一份。
 pub const PAGES_CACHE_VERSION: &str = "v1";
 

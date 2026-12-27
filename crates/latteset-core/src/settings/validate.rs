@@ -149,7 +149,7 @@ mod tests {
     use super::*;
     use crate::settings::model::{Settings, TectonicSettings};
 
-    /// bundle 写绝对 Windows 路径要在设置面就被拦住（LB-4），并给出正确写法。
+    /// bundle 写绝对 Windows 路径要在设置面就被拦住（LB-1），并给出正确写法。
     #[test]
     fn absolute_windows_bundle_is_rejected_with_the_fix() {
         let t = TectonicSettings {

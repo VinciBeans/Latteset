@@ -18,7 +18,7 @@ pub struct RootCandidate {
     pub path: PathBuf,
 }
 
-/// 探测结果（modules.md §5.4）：
+/// 探测结果（modules.md §3.4）：
 /// 唯一 → 自动采用；多候选 → 前端弹窗；零候选 → 提示手动指定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootResolution {

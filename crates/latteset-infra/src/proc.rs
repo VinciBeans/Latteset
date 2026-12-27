@@ -23,7 +23,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command 
     c
 }
 
-/// 同上，同步路径（`taskkill` 这类"发一条命令就返回"的调用）。
+/// 同上，同步路径（"发一条命令就返回"的调用）。
 pub fn command_std(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     #[cfg(windows)]

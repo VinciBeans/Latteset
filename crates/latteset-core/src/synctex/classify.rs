@@ -49,7 +49,7 @@ fn ext_lower(p: &Path) -> String {
 /// 5. 其余 → [`InverseTarget::Source`]。
 ///
 /// 注意：**不做 canonicalize**（core 不碰文件系统）——路径比较是词法级的，`..` 会在比较前
-/// 规整掉（[`normalize_lexically`]）。这与 `project::is_ignored` 的口径一致。
+/// 规整掉（[`normalize_lexically`]）。这与 `project::scan::is_tree_excluded` 的口径一致。
 pub fn classify_inverse_target(root: &Path, hit: &Path) -> InverseTarget {
     let hit_n = normalize_lexically(hit);
     let root_n = normalize_lexically(root);

@@ -168,8 +168,8 @@ fn handle_event(event: &notify::Event, state: Arc<WatchState>, project_root: Opt
         }
         // 2. 项目内任何**非忽略**路径（tmp/、隐藏项除外）→ 尝试触发编译 + 广播。
         //
-        // roadmap ㉜：**不再只认 `.tex`** —— `.bib`/图片/`.cls`/`.sty` 都是 latexmk 的输入
-        // （实测：改被 `\bibliography` 引用的 `refs.bib` 时全部 tmp 产物 mtime 纹丝不动 =
+        // roadmap ㉜：**不再只认 `.tex`** —— `.bib`/图片/`.cls`/`.sty` 都是引擎（现内嵌 Tectonic）的输入
+        // （latexmk 时代实测：改被 `\bibliography` 引用的 `refs.bib` 时全部 tmp 产物 mtime 纹丝不动 =
         // 用户"改了没反应"）。"到底算不算输入"的最终判定在 core
         // （`compose::compile_request_for_change` → `is_compile_trigger`）：那里拿得到根文件名，
         // 也才排除得了**本次编译自己写在项目根的产物**（根 `<stem>.pdf`，不排除会自激）。
