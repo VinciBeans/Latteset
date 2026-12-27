@@ -59,7 +59,7 @@ git branch -d feat/my-feature
 
 CI 不再逢 push 必跑全量：`changes` job 按 PR 改动文件决定跑哪些 job（定义见 `.github/workflows/ci.yml`）：
 
-| 改动范围 | Linux check（类型检查+测试） | Windows build（内嵌引擎+NSIS 冒烟） |
+| 改动范围 | Linux check（类型检查+测试） | Windows（内嵌引擎测试 + NSIS 冒烟，两作业并行） |
 |---|---|---|
 | 纯文档（`*.md`、`docs/**`、`LICENSE*`、`COPYING*`） | 跳过 | 跳过 |
 | 纯前端（`src/**`、`package*.json`、`index.html`、`vite.config.*`、`tsconfig*.json`、`public/**`） | 运行 | 跳过 |

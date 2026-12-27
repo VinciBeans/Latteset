@@ -1,0 +1,60 @@
+name: setup-vcpkg-tectonic
+description: >-
+  内嵌 Tectonic 的 vcpkg C 链前置：钉 rev 检出 + freetype GitHub 镜像补丁 + installed/downloads
+  缓存 + 装六个端口。供 build-windows 与 build-windows-tests 两个并行 Windows 作业复用
+  （单一落点，别在别处再抄一遍——同 with-tectonic-lib.ps1 的「唯一入口」口径）。
+
+# 为什么是 composite action 而不是复制步骤：两个 Windows 作业（打包链 / 纯测试）都要这同一套
+# C 链前置；钉 rev、补丁、缓存键任何一处改动都须同时生效，复制两份必然漂移。
+
+runs:
+  using: composite
+  steps:
+    # vcpkg 检出**钉 rev**（与 `.gitignore` 的复现命令、`test_file/tectonic-src/Cargo.toml` 的
+    # [package.metadata.vcpkg] rev 一致）：内嵌 Tectonic 的 C 链按这个 rev 的 ports 构建。
+    # ⚠ VCPKG_ROOT 只能在**步骤级**设（job 级 env 不允许引用 `runner` 上下文，用了会让整个
+    #    workflow 文件校验失败、0 秒红）；步骤间传递走 `$GITHUB_ENV`（composite 内写入同样
+    #    传导给调用作业后续步骤，`with-tectonic-lib.ps1` 的 `$env:VCPKG_ROOT` 依赖它）。
+    - name: Checkout vcpkg (pinned)
+      shell: pwsh
+      run: |
+        $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg'
+        git clone https://github.com/microsoft/vcpkg $vcpkgRoot
+        if ($LASTEXITCODE -ne 0) { throw "git clone vcpkg 失败（exit $LASTEXITCODE）" }
+        git -C $vcpkgRoot checkout a62ce77d56ee07513b4b67de1ec2daeaebfae51a
+        if ($LASTEXITCODE -ne 0) { throw "vcpkg checkout 失败（exit $LASTEXITCODE）" }
+        & "$vcpkgRoot/bootstrap-vcpkg.bat" -disableMetrics
+        if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap 失败（exit $LASTEXITCODE）" }
+        "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    # 本地补丁：GitLab 把 VER-2-13-3 tag 的归档缓存重新生成为 bzip2（2026-12-26 实测），
+    # freetype 下载与钉版 SHA512 不再一致；换同 tag 逐字节一致的 GitHub 镜像归档。
+    # 细节见 ci/patches/vcpkg-freetype-github-mirror.patch；.gitignore 复现命令保持同步。
+    - name: Patch vcpkg ports (freetype -> GitHub mirror)
+      shell: pwsh
+      run: |
+        git -C $env:VCPKG_ROOT apply "$env:GITHUB_WORKSPACE/ci/patches/vcpkg-freetype-github-mirror.patch"
+        if ($LASTEXITCODE -ne 0) { throw "vcpkg port 补丁应用失败（exit $LASTEXITCODE）" }
+
+    # 冷装六个端口要数分钟，所以缓存 `installed/`（装好的静态库）与 `downloads/`（源码包）。
+    # key 含 triplet、pin rev 与本地补丁标识（-freetype-ghm）⇒ 换 rev / 换 triplet / 改补丁都自动失效、不会串味。
+    # ⚠ 两个作业并发冷启动时同键写缓存：actions/cache 对已存在键只告警不失败，安全。
+    - name: Cache vcpkg installed ports
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ runner.temp }}/vcpkg/installed
+          ${{ runner.temp }}/vcpkg/downloads
+        key: vcpkg-${{ runner.os }}-x64-windows-static-release-a62ce77d-freetype-ghm
+        restore-keys: |
+          vcpkg-${{ runner.os }}-x64-windows-static-release-
+
+    # 六个直接端口（传递依赖由 vcpkg 自己拉：brotli / bzip2 / dirent / expat / zlib）。
+    # 命中缓存时 vcpkg 直接判定"已安装"，只剩校验开销。
+    - name: Install vcpkg ports (Tectonic C chain)
+      shell: pwsh
+      run: |
+        $env:VCPKG_DEFAULT_TRIPLET = 'x64-windows-static-release'
+        $env:VCPKG_DEFAULT_HOST_TRIPLET = 'x64-windows-static-release'
+        & "$env:VCPKG_ROOT/vcpkg.exe" install freetype harfbuzz graphite2 icu fontconfig libpng --triplet x64-windows-static-release
+        if ($LASTEXITCODE -ne 0) { throw "vcpkg install 失败（exit $LASTEXITCODE）" }

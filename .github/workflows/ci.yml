@@ -2,8 +2,12 @@ name: CI
 
 # 按 docs/archive/architecture.md §8 / ADR-0003 + ADR-0015 决策 2 落地：
 #   ① Ubuntu `check`：前端质量门 + core/infra 纯 Rust 测试（不碰 native C 链）；
-#   ② Windows `build-windows`：**内嵌 Tectonic 是唯一形态** ⇒ 装 vcpkg 六个端口，跑全量 Rust
-#      测试（含 headless/server 与内嵌 crate）+ NSIS 打包冒烟（验证 ADR-0003 分发链路）。
+#   ② Windows：**内嵌 Tectonic 是唯一形态** ⇒ 拆成两个并行作业，共用 vcpkg 六端口前置
+#      （composite action `.github/actions/setup-vcpkg-tectonic` 单一落点）：
+#        - `build-windows-tests`：全量 Rust 测试（含 headless/server 与内嵌 crate）；
+#        - `build-windows`：release CLI + 代表集/zip/notices + 离线首编 + NSIS 打包冒烟。
+#      拆分动机：测试只依赖 vcpkg+源码、与打包链（CLI→bundle→tauri）无依赖 ⇒ 并行跑，
+#      不再串行卡在打包链关键路径上（暖缓存实测省 ~130 s）。测试作业无需 npm/node_modules。
 # 阶段②起不再有单独的 `build-windows-tectonic-lib` 档：内嵌档就是默认档（D5）。
 # 仓库真源：**GitHub 为 truth、Gitee 为镜像**（见 .github/workflows/sync-gitee.yml 与 docs/README.md）；
 # 早前这里写的"origin 是 Gitee"已过期（2026-09 审计核对 `git remote -v`）。
@@ -137,10 +141,10 @@ jobs:
 
       # ⚠ headless（latteset-server）用例自阶段②起**不在这里跑**：server 已非可选依赖内嵌
       # Tectonic，Linux 上会去探测 pkg-config 的 C 链（R11 决策：挪到 Windows 档，不补 Linux
-      # 原生依赖）。对应步骤见 `build-windows` 的 `-Mode test`。
+      # 原生依赖）。对应步骤见 `build-windows-tests` 的 `-Mode test`。
 
   build-windows:
-    name: "Windows build (embedded engine: tests + NSIS smoke)"
+    name: "Windows build (embedded engine: NSIS smoke)"
     needs: changes
     # 同 check：changes 失败/输出为空时默认照跑（fail-safe 全量）。
     if: needs.changes.outputs.run_windows != 'false'
@@ -160,52 +164,10 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      # vcpkg 检出**钉 rev**（与 `.gitignore` 的复现命令、`test_file/tectonic-src/Cargo.toml` 的
-      # [package.metadata.vcpkg] rev 一致）：内嵌 Tectonic 的 C 链按这个 rev 的 ports 构建。
-      # ⚠ VCPKG_ROOT 只能在**步骤级**设（job 级 env 不允许引用 `runner` 上下文，用了会让整个
-      #    workflow 文件校验失败、0 秒红）；步骤间传递走 `$GITHUB_ENV`。
-      - name: Checkout vcpkg (pinned)
-        shell: pwsh
-        run: |
-          $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg'
-          git clone https://github.com/microsoft/vcpkg $vcpkgRoot
-          if ($LASTEXITCODE -ne 0) { throw "git clone vcpkg 失败（exit $LASTEXITCODE）" }
-          git -C $vcpkgRoot checkout a62ce77d56ee07513b4b67de1ec2daeaebfae51a
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg checkout 失败（exit $LASTEXITCODE）" }
-          & "$vcpkgRoot/bootstrap-vcpkg.bat" -disableMetrics
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap 失败（exit $LASTEXITCODE）" }
-          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      # 本地补丁：GitLab 把 VER-2-13-3 tag 的归档缓存重新生成为 bzip2（2026-12-26 实测），
-      # freetype 下载与钉版 SHA512 不再一致；换同 tag 逐字节一致的 GitHub 镜像归档。
-      # 细节见 ci/patches/vcpkg-freetype-github-mirror.patch；.gitignore 复现命令保持同步。
-      - name: Patch vcpkg ports (freetype -> GitHub mirror)
-        shell: pwsh
-        run: |
-          git -C $env:VCPKG_ROOT apply "$env:GITHUB_WORKSPACE/ci/patches/vcpkg-freetype-github-mirror.patch"
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg port 补丁应用失败（exit $LASTEXITCODE）" }
-
-      # 冷装六个端口要数分钟，所以缓存 `installed/`（装好的静态库）与 `downloads/`（源码包）。
-      # key 含 triplet、pin rev 与本地补丁标识（-freetype-ghm）⇒ 换 rev / 换 triplet / 改补丁都自动失效、不会串味。
-      - name: Cache vcpkg installed ports
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/vcpkg/installed
-            ${{ runner.temp }}/vcpkg/downloads
-          key: vcpkg-${{ runner.os }}-x64-windows-static-release-a62ce77d-freetype-ghm
-          restore-keys: |
-            vcpkg-${{ runner.os }}-x64-windows-static-release-
-
-      # 六个直接端口（传递依赖由 vcpkg 自己拉：brotli / bzip2 / dirent / expat / zlib）。
-      # 命中缓存时 vcpkg 直接判定"已安装"，只剩校验开销。
-      - name: Install vcpkg ports (Tectonic C chain)
-        shell: pwsh
-        run: |
-          $env:VCPKG_DEFAULT_TRIPLET = 'x64-windows-static-release'
-          $env:VCPKG_DEFAULT_HOST_TRIPLET = 'x64-windows-static-release'
-          & "$env:VCPKG_ROOT/vcpkg.exe" install freetype harfbuzz graphite2 icu fontconfig libpng --triplet x64-windows-static-release
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install 失败（exit $LASTEXITCODE）" }
+      # vcpkg C 链前置（钉 rev 检出 + freetype 镜像补丁 + installed/downloads 缓存 + 装六端口）：
+      # 与 build-windows-tests 共用同一 composite action（单一落点，别在别处再抄一遍）。
+      # 钉 rev / 补丁 / 缓存键细节与「VCPKG_ROOT 为何走步骤级」见 action 内注释。
+      - uses: ./.github/actions/setup-vcpkg-tectonic
 
       # 前置校验走产品自己的唯一入口（单一落点）——失败时给的是可执行修复命令，
       # 不是 vcpkg-rs / build script 的 panic。
@@ -315,11 +277,7 @@ jobs:
           node scripts/validate-pdf.mjs --pdf $pdf --expect-pages 1 --expect-text '你好' --expect-text '黑体'
           if ($LASTEXITCODE -ne 0) { throw "validate-pdf 未通过" }
 
-      # 全量 Rust 测试（core / infra / headless-server / 内嵌 tectonic crate）。
-      # 原 Ubuntu 档的 headless 用例、原 `build-windows-tectonic-lib` 档的库形态单测都并到这里。
-      - name: Rust tests (all crates, embedded engine)
-        shell: pwsh
-        run: ./scripts/with-tectonic-lib.ps1 -Mode test
+      # （全量 Rust 测试已拆到并行作业 build-windows-tests，见文件尾。）
 
       # Windows 首发平台完整打包冒烟：内嵌形态是唯一形态，与本地开发走同一个入口
       # （beforeBuildCommand 会自动跑前端 build，产物含 NSIS 安装包，ADR-0003）。
@@ -346,3 +304,27 @@ jobs:
           }
           @{ installer = $installer.Length; bundleZip = $bundleZip.Length; limit = $limit } |
             ConvertTo-Json | Set-Content -Path 'test_file/phase3/installer-size.json' -Encoding utf8
+
+  build-windows-tests:
+    name: "Windows tests (embedded engine)"
+    needs: changes
+    # 同 check/build-windows：changes 失败/输出为空时默认照跑（fail-safe 全量）。
+    if: needs.changes.outputs.run_windows != 'false'
+    runs-on: windows-latest
+    # 与 build-windows 并行：测试只依赖 vcpkg C 链 + 源码，不碰 bundle/前端 ⇒ 独立作业，
+    # 不再串行卡在打包链（CLI→bundle→tauri）关键路径上。纯 cargo test，无需 npm/node_modules。
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # vcpkg C 链前置：与 build-windows 共用同一 composite action（单一落点）。
+      - uses: ./.github/actions/setup-vcpkg-tectonic
+
+      # 全量 Rust 测试（core / infra / headless-server / 内嵌 tectonic crate）。
+      # 原 Ubuntu 档的 headless 用例、原 `build-windows-tectonic-lib` 档的库形态单测都并到这里。
+      # 真实 TeX 集成测试为 #[ignore]，不在此触发。
+      - name: Rust tests (all crates, embedded engine)
+        shell: pwsh
+        run: ./scripts/with-tectonic-lib.ps1 -Mode test

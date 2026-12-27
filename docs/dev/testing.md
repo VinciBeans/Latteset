@@ -219,10 +219,13 @@ node scripts/bench-embedded.mjs --tiers=tiny,thesis    # 只跑指定档（跨�
 
 ## CI 概览
 
-[.github/workflows/ci.yml](../../.github/workflows/ci.yml) **三个 job、分层运行**：触发 = PR→`master`、tag `v*`、每周定时巡检（北京周一 02:00 = 周日 18:00 UTC）、手动 dispatch——**无 `push: master`**（合并后不再重复全量）；`changes` job 按 PR 改动文件门控（纯文档全跳构建 / 纯前端只 Linux / 其余全量，fail-safe），详见 [CONTRIBUTING.md](../../CONTRIBUTING.md)「CI 分层运行」；同 PR 新推送自动取消旧 run。
+[.github/workflows/ci.yml](../../.github/workflows/ci.yml) **四个 job、分层运行**：触发 = PR→`master`、tag `v*`、每周定时巡检（北京周一 02:00 = 周日 18:00 UTC）、手动 dispatch——**无 `push: master`**（合并后不再重复全量）；`changes` job 按 PR 改动文件门控（纯文档全跳构建 / 纯前端只 Linux / 其余全量，fail-safe），详见 [CONTRIBUTING.md](../../CONTRIBUTING.md)「CI 分层运行」；同 PR 新推送自动取消旧 run。
 
 - **check**（`ubuntu-latest`，「Type-check & core tests (Linux)」）：`npm ci` → `npm run build`（含 `vue-tsc --noEmit`）→ `npm run test` → `cargo test -p latteset-core` → `cargo test -p latteset-infra`。**不跑 `latteset-server`**（server 已非可选依赖内嵌 Tectonic，Linux 上会去探测 pkg-config 的 C 链；R11 决策：挪到 Windows 档）。真实编译的 `#[ignore]` 用例**不在**这里跑。
-- **build-windows**（`windows-latest`，「Windows build (embedded engine: tests + NSIS smoke)」）：checkout 钉 rev 的 vcpkg → bootstrap → **打 freetype GitHub 镜像补丁（`ci/patches/vcpkg-freetype-github-mirror.patch`）** → 缓存 `installed/`+`downloads/` → `vcpkg install` 六端口 → `with-tectonic-lib.ps1 -Mode check` → **无条件 `Build release CLI`（`-Mode cli`，T22 B2：它是代表集 bundle 生成与离线首编的共同前置，不得塞进缓存分支）** → **代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）** → `make-bundle.mjs` 打包产品 zip + 自校验 → **离线首编（不可用代理 + 随包 zip + validate-pdf）** → **许可资源门禁 `make-notices.mjs --check`** → `-Mode test`（全仓 Rust 测试）→ `-Mode tauri build`（NSIS/MSI）→ **安装包体积门禁（≤200 MB，记录进 `installer-size.json`）**。阶段②起没有独立的 `build-windows-tectonic-lib` 档。内嵌构建细节见 [tectonic-library.md](./tectonic-library.md) §2。
+- **Windows 两个并行作业**（都 `windows-latest`、同受 `run_windows` 门控；vcpkg 六端口前置收敛到 composite action [.github/actions/setup-vcpkg-tectonic](../../.github/actions/setup-vcpkg-tectonic/action.yml) 单一落点：checkout 钉 rev → bootstrap → freetype GitHub 镜像补丁 → 缓存 `installed/`+`downloads/` → `vcpkg install` 六端口）：
+  - **build-windows-tests**（「Windows tests (embedded engine)」）：上述 vcpkg 前置 → `-Mode test`（全仓 Rust 测试，含 headless/server 与内嵌 crate）。纯 `cargo test`，**无需 npm/node_modules**。
+  - **build-windows**（「Windows build (embedded engine: NSIS smoke)」）：同一 vcpkg 前置 → `with-tectonic-lib.ps1 -Mode check` → **无条件 `Build release CLI`（`-Mode cli`，T22 B2：它是代表集 bundle 生成与离线首编的共同前置，不得塞进缓存分支）** → **代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）** → `make-bundle.mjs` 打包产品 zip + 自校验 → **离线首编（不可用代理 + 随包 zip + validate-pdf）** → **许可资源门禁 `make-notices.mjs --check`** → `-Mode tauri build`（NSIS/MSI）→ **安装包体积门禁（≤200 MB，记录进 `installer-size.json`）**。
+  - 拆分动机：测试只依赖 vcpkg+源码、与打包链（CLI→bundle→tauri）无依赖 ⇒ 并行跑，不再串行卡在打包链关键路径（暖缓存实测省 ~130 s）。阶段②起没有独立的 `build-windows-tectonic-lib` 档。内嵌构建细节见 [tectonic-library.md](./tectonic-library.md) §2。
 
 ## ③段 T16：离线首编与产品精简宏包集（随安装包）
 
