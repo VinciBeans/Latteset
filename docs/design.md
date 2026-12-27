@@ -34,7 +34,7 @@
 - **文件夹即项目**：打开文件夹 = 打开项目
 - **根文件**：自动探测（含 `\documentclass` 的顶层 .tex），可手动覆盖；`\input`/`\include` 指向的文件为子文件
 - 多文件项目 v1 支持；**项目内任何非忽略文件的变化都触发编译**（roadmap ㉜）：`.bib`/图片/`.cls`/`.sty` 都是输入。排除 `tmp/`、隐藏项、无扩展名的目录，以及**本次编译自己写在项目根的 `<stem>.pdf`**（不排除会自激）
-- **中间文件**（.aux/.log/.toc/.out）→ 项目内 `tmp/` 目录（Tectonic `-o tmp`，由产品 `create_dir_all`；进 .gitignore）
+- **中间文件**（.aux/.log/.toc/.out）→ 项目内 `tmp/` 目录（产品自建 `tmp/` 镜像目录并把引擎输出指过去；由产品 `create_dir_all`；进 .gitignore）
 - **PDF 产物** → 项目根目录、与根文件同级（编译成功后从 tmp/ 原子拷贝）
 - **配置两层**：全局默认值（用户目录）+ 项目级 `.latteset/settings.json`（可进 git）；项目覆盖全局、逐键合并
 
@@ -55,7 +55,7 @@
 
 | 情形 | 处理 |
 |---|---|
-| **超时**（单次 >120s，可配置，上限 1800s） | 队列有等待 → 直接执行等待条目；无等待 → **立即失败，不重试**：问题面板给一条证据化诊断（为什么慢 / 疑似卡住 + 怎么办）+ **一键「提高到 Ns 并重试」** |
+| **超时**（单次 >120s，可配置，上限 1800s） | 队列有等待 → 直接执行等待条目；无等待 → **立即失败，不重试**：问题面板给一条证据化诊断（为什么慢 / 疑似卡住 + 怎么办）+ **一键「提高到 N 秒并重试」** |
 | **内容错误**（源码问题，进程非零退出） | 不重试；队列有等待 → 直接执行最新版本；无 → 展示错误信息 |
 | **手动终止**（用户点停止） | 终止运行中编译 + **清空队列**中的等待条目 |
 
@@ -440,7 +440,7 @@ Cargo workspace **五 crate**：[ADR-0006](./adr/0006-workspace-split-core-and-t
 
 | 模块 | 职责 |
 |---|---|
-| `lib` | `Session`：项目会话（打开项目、编译并同步返回结果、大纲、文件读写、SyncTeX、设置读取）；直接实例化 infra 的 fs/runner/synctex/storage，不经 scheduler、无 watch、无 Tauri |
+| `lib` | `Session`：项目会话（打开项目、编译并同步返回结果、大纲、文件读写、SyncTeX、设置读取）；直接实例化 infra 的 fs/synctex/storage 与 tectonic 的 `TectonicLibRunner`，不经 scheduler、无 watch、无 Tauri |
 | `mcp` | MCP over stdio：手写最小 JSON-RPC（initialize / tools/list / tools/call / ping），11 个 tool；工具内错误回 `isError: true` |
 | `bin/latteset-cli` | 一条命令一个 JSON（stdout 只有 JSON，日志走 stderr）；退出码：0 成功 / 1 编译未通过 / 2 用法·路径 / 3 内部 |
 | `bin/latteset-mcp` | 常驻 stdio server（harness 侧本地拉起） |
@@ -450,7 +450,7 @@ Cargo workspace **五 crate**：[ADR-0006](./adr/0006-workspace-split-core-and-t
 ### 4.3 前端侧：模块划分
 
 - **services**：`ipc.ts`（specta 生成的类型化 invoke 封装）、`events.ts`（事件订阅 → store 分发）
-- **stores（Pinia ×6）**：projectStore（项目/根文件/文件树）｜editorStore（打开文件、脏标志、活动标签）｜compileStore（编译相位/队列/问题数据）｜previewStore（PDF 文档、滚动位置、SyncTeX 高亮）｜outlineStore（源码结构树）｜settingsStore
+- **stores（Pinia ×7）**：projectStore（项目/根文件/文件树）｜editorStore（打开文件、脏标志、活动标签）｜compileStore（编译相位/队列/问题数据）｜previewStore（PDF 文档、滚动位置、SyncTeX 高亮）｜outlineStore（源码结构树）｜settingsStore｜noticesStore（编译期运行时提示，仅用户点击清除）
 - **组件**：EditorPane（Monaco 封装）、PreviewPane（pdf.js 封装）、FileTree、TabBar、OutlinePane（大纲）、ErrorList、StatusBar、布局壳、**自研 splitter**（不引入 vue-code-layout，多面板布局后置）
 - **composables**：useAutoSave（防抖保存）、useSyncTex、useTheme、useIdleConvergence
 
@@ -557,7 +557,7 @@ Cargo workspace **五 crate**：[ADR-0006](./adr/0006-workspace-split-core-and-t
 ### 4.7 安全
 
 - **CSP 即开**（Tauri 默认 csp:null 不强制，我们不接受）：`script-src 'self'`；`worker-src 'self' blob:`（Monaco + pdf.js worker）；`connect-src 'self' blob: ipc: http://ipc.localhost asset:`（pdf.js 读 blob、Tauri IPC、asset 协议读 PDF）；`style-src 'self' 'unsafe-inline'`（Naive UI css-render 注入）
-- **capabilities 最小集**：core:window 默认 + tauri-plugin-window-state + opener（外部查看器预留）；无 fs/shell/http 权限
+- **capabilities 最小集**：单一 `default` capability（作用于主窗口），权限为 `core:default` / `opener:default`（外部查看器预留）/ `window-state:default` / `dialog:default` / `mcp-bridge:default`；无 fs/shell/http 权限
 - **配置写入原子化**：临时文件 + rename
 - **自建命令自守路径**（D8）：命令面路径类参数一律经 core `project::paths` 做项目根内校验（自建命令没有 Tauri 权限模型兜底）；`read_file` 之外的 `create_dir`/`delete_path`/`rename_path` 同样过闸
 
@@ -565,7 +565,7 @@ Cargo workspace **五 crate**：[ADR-0006](./adr/0006-workspace-split-core-and-t
 
 - **Rust 测试**：cargo test——scheduler 用 fake CompileRunner 单测（队列合并/超时/终止语义）；insta 快照——log_parser 用真实 `.log` 固化为用例；`latteset-tectonic` 有 `#[ignore]` 真编用例（format 生成 + 真 PDF + 页进度 + notice；闸门 = **编进来 + 有可用 bundle**），`latteset-server` 的 4 个真编用例同闸门；跑法统一走 `npm run lib:test`（全仓 4 crate）或 `-p` 单跑（需 vcpkg env）
 - **前端**：vitest（+ @vue/test-utils）——stores 与 composables（project 路径归一化、editor 自保存过滤/冲突、useAutoSave 防抖、useIdleConvergence、useSyncTex）与组件单测，`npm run test`（T38/T41：**18 files / 189 tests**；T19 时为 17/161）
-- **CI（GitHub Actions，MVP 前即搭）**：Linux 档跑 `npm run build` + `npm run test` + `cargo test -p latteset-core` + `cargo test -p latteset-infra`（不碰 C 链）；Windows 默认档装 vcpkg 六端口 → `with-tectonic-lib.ps1 -Mode check → -Mode test`（全仓 Rust）→ `-Mode tauri build` 冒烟（NSIS 打包链路，覆盖 [ADR-0003](./adr/0003-windows-first-unsigned-distribution.md)）。**内嵌唯一后不再有独立的库形态 tag 档**。完整验证入口清单见 [dev/testing.md](./dev/testing.md)
+- **CI（GitHub Actions）**：**三个 job、分层运行**——`changes` job 按 PR 改动文件门控（纯文档全跳构建 / 纯前端只 Linux / 其余全量；触发 = PR→`master`、tag `v*`、每周定时巡检、手动 dispatch，**无 `push: master`**；同 PR 新推送自动取消旧 run；详见 [CONTRIBUTING.md](../CONTRIBUTING.md)「CI 分层运行」）。**check**（Linux）：`npm run build` + `npm run test` + `cargo test -p latteset-core` + `cargo test -p latteset-infra`（不碰 C 链；不跑 `latteset-server`——R11 挪到 Windows 档）。**build-windows**：checkout 钉 rev 的 vcpkg 并 bootstrap（含 freetype 镜像补丁）→ 装六端口 → `with-tectonic-lib.ps1 -Mode check` → `-Mode cli`（代表集 bundle 生成与离线首编的共同前置）→ 代表集缓存/重建 → `make-bundle` 打包自校验 → 离线首编 → `make-notices --check` 许可门禁 → `-Mode test`（全仓 Rust）→ `-Mode tauri build`（NSIS/MSI，覆盖 [ADR-0003](./adr/0003-windows-first-unsigned-distribution.md)）→ 安装包体积门禁（≤200 MB）。**内嵌唯一后不再有独立的库形态 tag 档**。完整链路见 [dev/testing.md](./dev/testing.md)「CI 概览」
 
 ## 5. 架构图
 
@@ -582,14 +582,14 @@ flowchart TB
   subgraph FE["Webview · Vue 3 + TypeScript（src/）"]
     direction TB
     VIEW["视图层 components<br/>App.vue 应用壳（三栏 + 自研 SplitPane）<br/>EditorPane（Monaco）· PreviewPane（pdf.js）<br/>FileTree · TabBar · OutlinePane · ErrorList · StatusBar · SettingsPanel"]
-    STORE["状态层 stores（Pinia ×6）<br/>projectStore · editorStore · compileStore<br/>previewStore · outlineStore · settingsStore"]
+    STORE["状态层 stores（Pinia ×7）<br/>projectStore · editorStore · compileStore<br/>previewStore · outlineStore · settingsStore · noticesStore"]
     SVC["服务层 services + composables<br/>ipc.ts（唯一 IPC 入口）· events.ts（事件 → store 分发）<br/>useAutoSave（防抖保存）· useSyncTex（双向定位）"]
     WORKERS["Web Worker<br/>Monaco / pdf.js（public/pdfjs）"]
     VIEW --> STORE
     STORE --> SVC
     VIEW --> WORKERS
   end
-  CONTRACT["IPC 契约 · tauri-specta 生成 src/bindings.ts<br/>命令面 18 个（invoke）· 事件面 9 个（emit）<br/>DTO：CompileStatus / ErrorEntry / ProjectInfo / Settings …"]
+  CONTRACT["IPC 契约 · tauri-specta 生成 src/bindings.ts<br/>命令面 19 个（invoke）· 事件面 9 个（emit）<br/>DTO：CompileStatus / ErrorEntry / ProjectInfo / Settings …"]
   subgraph SHELL["src-tauri · 接线与契约薄壳（Rust，不碰 OS API）"]
     direction TB
     CMDS["commands.rs<br/>invoke 处理器 · 路径策略调用 · 错误契约 { code, message }<br/>build_compile_runner：唯一编译装配函数"]
@@ -612,7 +612,7 @@ flowchart TB
   subgraph INFRA["crates/latteset-infra · 基础设施（外部依赖与文件系统唯一落点，无 Tauri）"]
     direction TB
     IFS["fs<br/>TokioFs：FileSystem 实现<br/>canonicalize / is_dir / write · verbatim 前缀剥离"]
-    ISYN["synctex<br/>SyncTexCli：SyncTexProvider 实现"]
+    ISYN["synctex<br/>SyncTexSelf 默认：进程内自解析<br/>SyncTexCli 备选：系统 synctex 二进制（LATTESET_SYNCTEX=cli 切换）"]
     ISTO["storage<br/>SettingsStorage<br/>原子写 · 自写盘 hash 过滤 · v1→v2→v3 迁移"]
     IWATCH["watch<br/>notify 8.2 · 事件分类<br/>结果经 WatchSink 回调"]
   end
@@ -875,8 +875,8 @@ node scripts/render-diagrams.mjs docs/design.md docs/diagrams --png
 ### 6.2 分发
 
 - **GitHub Releases + NSIS 安装包**；**不签名**（SmartScreen"未知发布者"警告，风险由用户自行承担），见 [ADR-0003](./adr/0003-windows-first-unsigned-distribution.md)
-- 仓库：**MVP 前私有，之后开源**
-- 自动更新：内置（tauri-updater），**不强制**
+- 仓库：**已公开**（许可 **MITNC-1.1** source-available：源码随仓库可得）
+- 自动更新：**未实现**（后置项，见 [roadmap.md](./roadmap.md) §5；做的时候候选 tauri-updater）
 - 构建与打包：**只有一个构建**——内嵌 Tectonic 是唯一形态，所有构建（`npm run tauri dev/build`、CI 默认 Windows 档、headless CLI）都走唯一入口 `scripts/with-tectonic-lib.ps1`（`tauri build` 前先 `make-bundle` 打随包 zip 并自校验），**都需要 vcpkg**；详见 [dev/tectonic-library.md](./dev/tectonic-library.md) §2。**安装包体积（T19 终版实测）**：NSIS **88.46 MiB** / MSI **109.63 MiB**（≤200 MB 产品上限；含随包精简集 30.43 MiB + 许可资源 48.95 MiB），CI 有体积门禁。**分发形态**：bundle 分发方案已在③段落地（ADR-0016 候选 A：随包精简集 + 缺包补全通道）⇒ **默认离线开箱**，在线完整集/本地目录是用户显式选项
 
 ### 6.3 测试与质量底线

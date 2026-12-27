@@ -12,9 +12,9 @@
 | ① | 中文文件名/路径与编码 | 路径层面全链路可用；GBK 源 + pdflatex 的非法 UTF-8 日志不再退化成「拿不到任何错误信息」 | [troubleshooting.md](./troubleshooting.md) |
 | ②-1 | 根文件候选可见可交互 | 候选清单经 `ProjectInfo.root_candidates` / `get_project` 给到状态栏入口；`update_settings` 会同步内存 `ProjectState.root_file` | [dev/modules.md](./dev/modules.md) |
 | ③ | 性能基准与回归基建 | `scripts/{gen-bench-projects,bench}.mjs` 一条命令出 cold/noop/edit 报告、超预算退出码 1；瓶颈在小文档固定开销而非大文档 | [design.md](./design.md) |
-| ④ | 错误诊断升级 | **22 类** `DiagnosisKind`（缺包/缺类/缺字体/字体集/引擎不匹配/未定义命令/组未闭合/连锁 Emergency stop…），匹配不到则降级原文 + 行号；覆盖 23 例真实语料 | [design.md](./design.md) |
+| ④ | 错误诊断升级 | **21 类** `DiagnosisKind`（缺包/缺类/缺字体/字体集/构建需要外部工具/未定义命令/组未闭合/连锁 Emergency stop…；ADR-0015 后「引擎不匹配」收为「构建需要外部工具」），匹配不到则降级原文 + 行号；覆盖 20 例真实语料 | [design.md](./design.md) |
 | ⑤ | SyncTeX 可靠性加固（含 ㉒、⑳） | 三组样本 34 点：正向/反向/同文件 34/34、跳到位 ≤5 行 34/34；生成文件被当源码打开 / 失败静默 / 编译中竞争三处缺陷已修 | [design.md](./design.md) |
-| ⑥ | CLI + MCP 交互接口 | `latteset-server` crate：headless `Session` + `latteset-cli` + `latteset-mcp`，零新增第三方依赖；闭环 open → read → write → compile 已跑通 | [cli.md](./cli.md) |
+| ⑥ | CLI + MCP 交互接口 | `latteset-server` crate：headless `Session` + `latteset-cli` + `latteset-mcp`；引擎以内嵌 Tectonic **非可选依赖**编入 ⇒ 构建需要 vcpkg（不再是「零新增第三方依赖」）；闭环 open → read → write → compile 已跑通 | [cli.md](./cli.md) |
 | ⑦a | 大纲重扫增量 | 按内容指纹复用未变化文件的扫描结果 + 前端只提交变化过的缓冲；11 文件/436KB 实测 55.5ms → 9.7ms | [archive/research/p1-large-doc-editor-analysis.md](./archive/research/p1-large-doc-editor-analysis.md) |
 | ⑦c | 多文件大项目（编辑器侧） | 三档夹具（9/21/41 文件 × 2.2–5.5MB）五项门槛全过：每击键净开销 0.077–0.097ms 恒定、无 >50ms longtask、关标签无泄漏 ⇒ **不需要优化** | [archive/research/p1c-multifile-large-project.md](./archive/research/p1c-multifile-large-project.md) |
 | ⑩ | 深色主题（Candy Desk 暗色） | token 两层（通道变量 + 角色 token，59 个）单点定义/覆盖 + Monaco 深浅两套 + `ui.theme = light/dark/system`（默认 light）+ 首帧不闪 | [design.md](./design.md) |
@@ -22,8 +22,8 @@
 | ㉑ | 外部改 `.latteset/settings.json` 同步 `root_file` | watch 热更新后同步内存覆盖状态，合并基数改为磁盘纯全局；外部非原子写导致的截断读取有 3×150ms 短重试 | [dev/modules.md](./dev/modules.md) |
 | ㉒ | 生成产物不当源码打开 | 反向定位落到生成产物时先回落真实源码并提示"已回落"，落空只给工具条同步提示 | [glossary.md](./glossary.md) |
 | ㉓ | 编辑非 UTF-8 源文件 | `InvalidData` 返回中文可操作提示（另存为 UTF-8）+ 状态栏提示条；**故意不做 lossy 打开**（保存会写回 U+FFFD） | [design.md](./design.md) |
-| ㉔ | 文档路径引用迁到 `latteset-infra` | `cli-mcp-plan` 里的引用已改为 `crates/latteset-infra/src/{runner,storage}.rs`，无残留 | [archive/cli-mcp-plan.md](./archive/cli-mcp-plan.md) |
-| ㉕ | 学位论文首编超时 | 上限 600→1800s；不再静默重试，超时进错误列表给证据化诊断 + `suggested_timeout_secs` 与一键「提高到 Ns 并重试」 | [design.md](./design.md) |
+| ㉔ | 文档路径引用迁到 `latteset-infra` | `cli-mcp-plan` 里的引用已改为 `crates/latteset-infra/src/{runner,storage}.rs`，无残留（**其后** `runner` 随 ADR-0015 引擎收口从 infra 删除、迁往 `latteset-tectonic`；`storage` 仍居 infra） | [archive/cli-mcp-plan.md](./archive/cli-mcp-plan.md) |
+| ㉕ | 学位论文首编超时 | 上限 600→1800s；不再静默重试，超时进错误列表给证据化诊断 + `suggested_timeout_secs` 与一键「提高到 N 秒并重试」 | [design.md](./design.md) |
 | ㉖ | 模板自带 latexmkrc 与构建约定的交互 | 真凶是模板 rc 的 `$preview_continuous_mode = 1`（= `-pvc`，编译完不退出）；产品用 `latexmk -e` 中和 + 预建 `tmp/<子目录>/`，真夹具从"挂到超时"变为 3s 返回真实错误 | [archive/research/roadmap-item-specs.md](./archive/research/roadmap-item-specs.md) §6.1 |
 | ㉗ | `.ins`/`.dtx` 源码版模板 | 缺 `.cls` 且项目里有同名 `.ins` 时给具体命令 `xelatex X.ins`；同名优先 `.ins`，只有 `.dtx` 时不编造命令 | [dev/modules.md](./dev/modules.md) |
 | ㉘ | 编辑期轻量出图 + 空闲收敛 | Quick 直调引擎单趟 / Full 完整 latexmk；实测省 40.2%（6/6 档达标），无 `.aux` 自动升级 Full，2s 空闲收敛补目录页码 | [design.md](./design.md) |
@@ -36,7 +36,7 @@
 | ㊳ | 保存→开编链路的往返成本 | **定量否决**：Leg A 6–8ms + Leg B 0.21–0.26ms ⇒ 端到端 ≈7ms，与「≥100ms 才值得做」的门槛差 14 倍 | [archive/research/roadmap-item-specs.md](./archive/research/roadmap-item-specs.md) §6.9.1 |
 | ㊷ | 库形态「根文件」的 SyncTeX 定位 | 收尾把主输入名补成真实绝对路径（纯数据补丁，不改引擎）；两夹具 `forward` 7/7 逐字段一致，PDF/日志/错误归属零变化 | [dev/modules.md](./dev/modules.md) §5 |
 | ㊸ | 悬停公式即时预览 | 三片全落地：`core::math::math_at` + headless `latteset-cli math`（171→79ms）+ 前端悬停浮层；主编译期间不发起、主编译墙钟增量 −1.0% | [archive/research/roadmap-item-specs.md](./archive/research/roadmap-item-specs.md) §6.11 |
-| ㊻ | 引擎清单动态化 + 默认引擎切 Tectonic | 引擎顺序/名字/说明/本机可用性都由后端给，`LATTESET_TEX_ENGINES` 可筛选重排但不能伪造可用性；新装默认 Tectonic，老配置不变 | [ADR-0014](./adr/0014-tectonic-first.md) |
+| ㊻ | 引擎清单动态化 + 默认引擎切 Tectonic | 引擎顺序/名字/说明/本机可用性都由后端给，`LATTESET_TEX_ENGINES` 可筛选重排但不能伪造可用性；新装默认 Tectonic，老配置不变（**其后** ADR-0015 收成内嵌唯一引擎，引擎选择与 `LATTESET_TEX_ENGINES` 筛选随之删除） | [ADR-0014](./adr/0014-tectonic-first.md)、[ADR-0015](./adr/0015-tectonic-only-embedded-engine.md) |
 | ㊼㊽㊾ | 文件管理补齐：删 / 改名 / 搜索 | 文件树补齐 CRUD：删除二次确认 + 目录递归、改名行内编辑、搜索模糊匹配；后端拒绝删/改项目根 | [archive/research/roadmap-item-specs.md](./archive/research/roadmap-item-specs.md) §6.15 |
 | 阶段 2 | 引擎子进程 + 流式输出 | 管道 `Stdio::piped()` + 尾随 `tmp/<stem>.log` → 状态栏「已排版 N 页」+ 错误列表在编译结束前报致命错误；中间态走独立事件 + `phase` 守卫 | [dev/modules.md](./dev/modules.md) §2.4 |
 | 增量编辑 × DVI | 页哈希差分驱动的三处复用 | 逐页未变则跳过预览重载、只重绘变化页（render 102→7ms）、页哈希全同则跳过 PDF 转换；core 新增 `xdv` 模块 | [archive/research/incremental-edit-x-dvi.md](./archive/research/incremental-edit-x-dvi.md) |
@@ -88,9 +88,9 @@
 | **指定项（未排期）** | ㉟ 窗口按钮融入应用界面 | 无边框窗口下系统行为一条不丢：拖拽/8 向缩放/双击最大化/右键系统菜单/Alt+F4/Win+方向键吸附/DPI 切换/贴靠布局 | 未开始 |
 | **Batch 5 并行与"白等"** | 快速通道（空，㊱㊲㊳ 均已收口）→ **㊴ 子进程编译通道**（→ ㊶）→ ㊵ | ㊴：主编译墙钟增量 ≤10%、低核机器（≤4 核）默认不开、缓存零互踩、进程杀干净；㊶：分章草稿页码/编号与全篇一致 | 余 ㊴㊵㊶ 未开始 |
 | **库形态 SyncTeX 修复** | ㊷ | 库形态 `.synctex.gz` 的 `Input:1` 是真实路径；单文件与分章两夹具两形态 `forward`/`inverse` 逐字段一致；排版结果/日志/错误行归属零变化 | 已完成 |
-| **候选（未排期）** | ㊸ 悬停公式即时预览 / ㊹ 导言区 format / ㊺ 软件内新建目录 | ㊸：公式扫描器单测通过、首次出图 p50 ≤400ms、主编译墙钟增量 ≤5%、权威产物与关功能时逐字节相同 | ㊸㊺ 主体完成（余新建目录与右键入口）；㊹ 待测一条变体 |
+| **候选（未排期）** | ㊸ 悬停公式即时预览 / ㊹ 导言区 format / ㊺ 软件内新建目录 | ㊸：公式扫描器单测通过、首次出图 p50 ≤400ms、主编译墙钟增量 ≤5%、权威产物与关功能时逐字节相同 | ㊸㊺ 已完成（㊺ 新建目录有工具栏与节点右键菜单两个入口）；㊹ 待测一条变体 |
 | **文件管理补齐** | ㊼㊽㊾ 删 / 改名 / 搜索 | 删除必须确认、取消零副作用；改名只改本目录；收口编辑器状态与根文件重探；搜索命中保留祖先 | 已完成 |
-| **Tectonic 唯一引擎重构**（[ADR-0015](./adr/0015-tectonic-only-embedded-engine.md) / [ADR-0016](./adr/0016-ship-bundle-offline.md)） | ① 摘除 XeLaTeX/LuaLaTeX/pdfLaTeX + latexmk（**先保留两形态**）→ ② 收成内嵌唯一（构建/CI/设置/UI/状态栏/CLI/MCP/文档）→ ③ release 基线、性能优化与**按 ADR-0016「实测修正」重定 bundle 分发方案**（完整 bundle ≈2.88 GB，随包不可行） | ① 非 Tectonic 引擎分支 `grep` 为零、按语义改写的集成用例全绿；② 所有构建统一走 vcpkg 入口（缺项给修复命令）、旧 `settings.json` 迁移有一次提示、U-14（子目录 `\include`）跑绿、CLI/MCP 引擎开关收口；③ 六档 cold/noop/edit 基线进 `design.md`、编辑→出图不劣于 1 页暖编 372–642ms、**bundle 分发方案定稿**（候选 A/B/C 择一，给出安装包体积上限与离线验收判据）；发包前 G-L1..G-L9 绿（[审计](./dev/tectonic-licensing.md)） | **① 已完成**；**② 已完成（待提交/推送）**（证据 `test_file/phase2/REPORT-gates.md`）；**③ 已完成（待提交/推送）**：六档基线进 `design.md` §2.8（两轮可复现 ≤6%）、编辑→出图全部达标、**bundle 分发落定候选 A**（随包精简集 30.43 MiB + 缺包补全，离线首编 exit 0）、预算分类按页数采纳（large cold 硬缺口登记）、G-L1..L9 全绿（R-L10 登记）、安装包 NSIS **88.46 MiB** / MSI **109.63 MiB** ≤200 MB；真机窗口/安装版启动 `[未测-会话环境限制]`——证据 `test_file/phase3/REPORT-gates.md` |
+| **Tectonic 唯一引擎重构**（[ADR-0015](./adr/0015-tectonic-only-embedded-engine.md) / [ADR-0016](./adr/0016-ship-bundle-offline.md)） | ① 摘除 XeLaTeX/LuaLaTeX/pdfLaTeX + latexmk（**先保留两形态**）→ ② 收成内嵌唯一（构建/CI/设置/UI/状态栏/CLI/MCP/文档）→ ③ release 基线、性能优化与**按 ADR-0016「实测修正」重定 bundle 分发方案**（完整 bundle ≈2.88 GB，随包不可行） | ① 非 Tectonic 引擎分支 `grep` 为零、按语义改写的集成用例全绿；② 所有构建统一走 vcpkg 入口（缺项给修复命令）、旧 `settings.json` 迁移有一次提示、U-14（子目录 `\include`）跑绿、CLI/MCP 引擎开关收口；③ 六档 cold/noop/edit 基线进 `design.md`、编辑→出图不劣于 1 页暖编 372–642ms、**bundle 分发方案定稿**（候选 A/B/C 择一，给出安装包体积上限与离线验收判据）；发包前 G-L1..G-L9 绿（[审计](./dev/tectonic-licensing.md)） | **① 已完成**；**② 已完成**（证据 `test_file/phase2/REPORT-gates.md`）；**③ 已完成**：六档基线进 `design.md` §2.8（两轮可复现 ≤6%）、编辑→出图全部达标、**bundle 分发落定候选 A**（随包精简集 30.43 MiB + 缺包补全，离线首编 exit 0）、预算分类按页数采纳（large cold 硬缺口登记）、G-L1..L9 全绿（R-L10 登记）、安装包 NSIS **88.46 MiB** / MSI **109.63 MiB** ≤200 MB；真机窗口/安装版启动 `[未测-会话环境限制]`——证据 `test_file/phase3/REPORT-gates.md` |
 
 **③ 出口条件逐条核对**（T19/T16/T21，2026-11-21）：
 
@@ -116,12 +116,12 @@
 |---|---|
 | **TeXpresso 式 fork 快照 / seen 水位 / VFS 事务回滚**（其阶段 7/6/5） | 需 G4（Windows 无 fork）与 G1（拦截 I/O）；VFS 与 [ADR-0007](./adr/0007-filesystem-as-source-of-truth.md) 冲突 |
 | **DVI/XDV 作为预览格式** | 产物→屏幕比 PDF 链路慢 **57–68×**（121 页 44.06s vs 0.65s + 115ms）；XDV 体积不定（0.15×–29× PDF）；specials 是 `pdf:` 方言。见 [archive/research/dvi-preview-feasibility.md](./archive/research/dvi-preview-feasibility.md) |
-| **自研 DVI/XDV 渲染栈** | 需字形级渲染 + 系统字体（含 `.ttc`）+ specials；上游用 MuPDF（AGPL，与本项目 MIT 冲突）。索引那一半已吸收 |
+| **自研 DVI/XDV 渲染栈** | 需字形级渲染 + 系统字体（含 `.ttc`）+ specials；上游用 MuPDF（AGPL，与本项目许可 MITNC-1.1 冲突）。索引那一半已吸收 |
 | **自建/改造 TeX 引擎**（含 fork TeX Live 的 xetex） | 许可允许但代价三层（从源码构建并长期跟进 TeX Live、分发性质改变、包与字体自己跟），且最值钱的 fork 快照在 Windows 上仍不可达；真要走应走 Tectonic 并另立 ADR |
 | **实时协作** | P=0.40；在线方案护城河，本地方案投入产出不成立。定位「个人 / 离线优先」，协作交给 Git |
 | **增量编译具体策略** | [ADR-0005](./adr/0005-latexmk-first-incremental-next.md) 已实测证伪：latexmk 增量＝整份单遍重排，属引擎上限 |
 | **引擎语言自适应规则** | 19 个真实模板双引擎实测 **0 例**因默认引擎选错、`\RequirePDFTeX` 0/7374 ⇒ 解决的是不存在的问题；改用 ④ 的「选错时明确告诉用户怎么改」替代。见 [archive/research/template-corpus-survey.md](./archive/research/template-corpus-survey.md) |
-| **推断 bib 工具链** | 实测 latexmk 自己就会跑 `bibtex`/`biber`，无需推断也无需用户配置 |
+| **推断 bib 工具链** | （latexmk 时代结论已失效）内嵌唯一后引擎不运行外部工具：`backend=bibtex` 走内建 BibtexEngine；**biber 不支持**（`BIBER_PASS_SUPPORTED=false`，在 PATH 上也不会被调用、不产 `.bbl`），makeindex/glossaries 同样不会自动跑——三类都会在检出时给可行动提示、不静默失败（见 [ADR-0015](./adr/0015-tectonic-only-embedded-engine.md)） |
 | **自研 PDF 渲染引擎** | pdf.js 已是够用底座；LaTeX Workshop 的教训是"预览是二等公民"，不是"必须自研渲染器" |
 
 ## 5. 后置 / 未决

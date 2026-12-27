@@ -5,7 +5,7 @@ Latteset 的全部文档从这里进入。当前是 **Windows 首发 MVP 已落�
 ## 三条阅读路径
 
 - **使用者**（装、用、遇坑）：[根 README](../README.md) → [troubleshooting.md](./troubleshooting.md) → [cli.md](./cli.md)
-- **开发者**（改代码、加功能）：[AGENTS.md](../AGENTS.md) → [dev/README.md](./dev/README.md) → [dev/modules.md](./dev/modules.md) / [design.md](./design.md) → [adr/](./adr/)
+- **开发者**（改代码、加功能）：[CONTRIBUTING.md](../CONTRIBUTING.md) → [dev/README.md](./dev/README.md) → [dev/modules.md](./dev/modules.md) / [design.md](./design.md) → [adr/](./adr/)
 - **决策与历史**（为什么这么做、当时怎么试的）：[adr/](./adr/) → [archive/README.md](./archive/README.md)
 
 ## 现役文档一览

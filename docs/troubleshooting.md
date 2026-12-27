@@ -14,7 +14,7 @@
 | XeLaTeX 每次编译慢 4–5 秒（**历史：引擎已删除**） | fontconfig 字体缓存失效 |
 | LuaLaTeX 切过去失败 / 第一次特别慢（**历史：引擎已删除**） | LuaLaTeX 的两个环境前提 |
 | 编译期实时反馈不「实时」 | 非 TTY 4KB 块缓冲（**历史：管道通道已删除**；现役口径见该节） |
-| 错误列表文件名偶尔错一章 | TeX 日志的 `)` 与 `(` 同行（部分修复） |
+| 错误列表文件名偶尔错一章 | TeX 日志的 `)` 与 `(` 同行（已修） |
 | 点 PDF 跳回页尾命令 / 跳到错文件 | SyncTeX 反向定位的已知精度缺陷 |
 | 外部改 `settings.json` 有时不生效 | 非原子写 settings.json |
 | **升级后设置被改动 / 出现一次性提示**（`engine-unified-v2` / `form-embedded-v3` / `subprocess-form-removed-v3`） | 设置迁移 v1→v2→v3 |
@@ -162,7 +162,7 @@ right: Source("E:\\proj\\chapters\\intro.tex")
 
 **验证**：本机 `cargo test -p latteset-core` → 173 passed；`rustup target add x86_64-unknown-linux-gnu` 后 `cargo check -p latteset-core --target x86_64-unknown-linux-gnu --tests` 通过（非 Windows 分支可编译）。
 
-**规则**：core 单测要能在 Linux CI 上跑，**别把 Windows 路径形态（`\`、`E:\`）当跨平台契约**——要么用 `MAIN_SEPARATOR` 拼，要么 `#[cfg]` 分叉并显式写出两端期望值。（`latteset-infra` 的 `runner` / `storage` 用例含同类 Windows 字面量：如 `root_stem(Path::new(r"C:\proj\main.tex"))` 断言 `"main"`——Unix 上 `file_stem()` 得到 `C:\proj\main`，断言必失败（**未在 Linux 实跑，仅读码判定**）；纳入 CI 的 infra 档之前需先过一遍。）
+**规则**：core 单测要能在 Linux CI 上跑，**别把 Windows 路径形态（`\`、`E:\`）当跨平台契约**——要么用 `MAIN_SEPARATOR` 拼，要么 `#[cfg]` 分叉并显式写出两端期望值。（`latteset-infra` 的 `runner` / `storage` 用例曾含同类 Windows 字面量；其后 `runner` 随 ADR-0015 引擎收口从 infra 删除（现居 `latteset-tectonic`），`storage` 也已按本规则收拾——Windows 专属断言用 `#[cfg(windows)]` 守卫并显式写出两端期望值；CI 的 Linux 档每次跑 `cargo test -p latteset-infra`。）
 
 ## 中文文件名与路径：全链路可用
 
@@ -194,7 +194,7 @@ right: Source("E:\\proj\\chapters\\intro.tex")
 
 **点 PDF 目录区会映射到生成文件**（`中文主文件.toc`）：产品行为是生成产物/项目外文件**一律不打开**——先就近回落真实源码（`y ±40/80pt` 探测），回落到就跳并提示「已回落到最近的源码」，落空则只给提示「此处来自自动生成的文件 …，没有对应的源码行」。中文文件名在两种情况下都正确解析——这也反证反向 SyncTeX 的中文链路是通的。
 
-**已知未修**：**编辑** GBK 源文件（`read_file` 严格 UTF-8）会失败并返回英文 IO 错误。若要支持"打开并转码显示 GBK 源文件"，需单独设计（含保存时的编码回写策略）。
+**处理（已修，roadmap ㉓）**：`read_file` 仍严格 UTF-8，且**故意不做 lossy 打开**——编辑器保存时会把替换字符（U+FFFD）写回磁盘，等于静默损坏用户文件。但报错已不是英文 IO 错误：`InvalidData` 返回中文可行动提示（「… 不是 UTF-8 编码（中文旧文件常见 GBK/GB18030），为避免保存时损坏原文件，编辑器不打开它。处理办法：用记事本/VS Code 等另存为 UTF-8（或 GB18030 → UTF-8 转换）后再打开」）+ 状态栏提示条。要编辑 GBK 旧文件，请先在外部转码另存为 UTF-8。
 
 ## GBK 源文件 + pdflatex → `.log` 非法 UTF-8 → 错误列表拿不到信息
 
@@ -331,9 +331,9 @@ luaotfload | load :     × ".../luaotfload-init.lua:301: system : no writeable c
 
 **验证入口**：超时证据单测在 `cargo test -p latteset-tectonic`（`timeout_evidence_merges_log_and_status_tail_and_observed_pages` 等）；页进度单测 `captured_pages_counts_complete_xdv_pages`；真编 `cargo test -p latteset-tectonic -- --ignored real_compile_with_local_bundle_fixture`（需 vcpkg env，闸门 = 有可用 bundle）。旧 infra 用例 `reports_streaming_pages_before_compile_finishes` / `live_errors` 已随引擎路径删除。
 
-## 错误列表的文件名偶尔错一章：TeX 日志的 `)` 与 `(` 会打在同一行（**部分修复**）
+## 错误列表的文件名偶尔错一章：TeX 日志的 `)` 与 `(` 会打在同一行（**已修**）
 
-**现状（2026-11）**：`log_parser/scan.rs` 已修两条形态——① 同一行"先关闭再打开"（`[64]) (./ch_05.tex`）：弹栈后**在行内剩余部分补 push**；② 行尾未闭合的打开标记（`RE_OPEN_TAIL`，如 `L3 programming layer <…> (article.cls`）也入栈。**仍漏**：`\input{子/更深}`（行内第二次 `(`、**无扩展名**、行尾）仍会错归到父文件 `main.tex`，其后父文件的报错也连带错位（review E3；残留判据在 `log_parser/scan.rs:25-28` / `:65-78` / `:92-95`）。逐条措辞见 [dev/modules.md](./dev/modules.md) §12.1 #22。
+**现状（2026-12 复核：三条形态全部已修）**：`log_parser/scan.rs` 已修——① 同一行"先关闭再打开"（`[64]) (./ch_05.tex`）：弹栈后在行内剩余部分补 push；② 行尾未闭合的打开标记（如 `L3 programming layer <…> (article.cls`）也入栈；③ review E3 残留的 `\input{子/更深}`（行内第二次 `(`、无扩展名、行尾）——按字符级括号配对修复：`file_markers` / `open_marker_name` / `looks_like_nested_path`（`scan.rs:53` / `:100` / `:128`），回归用例 `nested_input_without_extension_attributes_error_to_child` 与 `include_nested_open_close_on_same_line_keeps_parent_file`。（2026-11 措辞里的 `RE_OPEN_TAIL` 是旧符号名。）逐条措辞见 [dev/modules.md](./dev/modules.md) §12.1 #22。
 
 **原现场**：错误实际写在 `ch_05.tex` 第 164 行，列表显示 `./ch_04.tex:164`，点击跳到 `ch_04.tex`。
 
@@ -343,7 +343,7 @@ luaotfload | load :     × ".../luaotfload-init.lua:301: system : no writeable c
 [64]) (./ch_05.tex
 ```
 
-而旧 `log_parser::scan` 的文件栈只认**行首** `(` 入栈、行首 `)` 出栈 → `ch_05` 没入栈、`ch_04` 被弹出，此后该文件的错误都归到 `ch_04`。终态与流式共用同一解析器，两条路径都会错。剩余漏点（行中、无扩展名的打开标记）仍要按字符顺序做括号配对再补（独立任务，见 [dev/modules.md](./dev/modules.md) §12.1 #22）。
+而旧 `log_parser::scan` 的文件栈只认**行首** `(` 入栈、行首 `)` 出栈 → `ch_05` 没入栈、`ch_04` 被弹出，此后该文件的错误都归到 `ch_04`。终态与流式共用同一解析器，两条路径都会错。曾剩余的行中、无扩展名打开标记漏点已按字符级括号配对修复（见上「现状」段；详见 [dev/modules.md](./dev/modules.md) §12.1 #22）。
 
 ## 点 PDF 跳回页尾命令 / 跳到错文件：SyncTeX 反向定位的已知精度缺陷（未修）
 
@@ -441,7 +441,7 @@ Rename-Item .texpresso .latteset
 
 **处理**：探针文档含中文时用 `xelatex`/`lualatex`；只有在 **Windows PowerShell 5.1**（非本机 `pwsh`）上才需要担心 `Set-Content -Encoding UTF8` 的 BOM 问题。
 
-> 与 AGENTS.md §4 的「PowerShell 转义」是同类排查场景：反斜杠过度转义、编码都会表现为 exit 12，先确认是哪一个再改（当时的第三个变量「引擎选择」已随引擎删除而不存在）。
+> 与「PowerShell 转义」是同类排查场景：反斜杠过度转义、编码都会表现为 exit 12，先确认是哪一个再改（当时的第三个变量「引擎选择」已随引擎删除而不存在；AGENTS.md 是本机手册、不随仓库分发，故不再引用其章节）。
 
 ## headless（CLI / MCP）怎么排障
 
