@@ -30,7 +30,7 @@ use latteset_core::project::FileSystem;
 use latteset_core::scheduler::{CompileProgress, CompileRunner};
 use latteset_core::settings::Settings;
 use latteset_core::types::{CompileOutcome, CompileRequest};
-use latteset_tectonic::{BundleSource, TectonicLibRunner};
+use latteset_tectonic::TectonicLibRunner;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -82,7 +82,7 @@ impl EmbeddedRunner {
         let env_bundle = std::env::var_os(latteset_tectonic::BUNDLE_ENV)
             .map(|_| latteset_tectonic::bundle_from_env());
         let bundle = latteset_tectonic::resolve_source(
-            explicit_bundle(t.bundle.as_deref()),
+            latteset_tectonic::explicit_bundle(t.bundle.as_deref()),
             env_bundle,
             self.shipped_bundle.as_deref(),
         );
@@ -90,38 +90,9 @@ impl EmbeddedRunner {
     }
 }
 
-/// 设置里的 bundle 源（空串/纯空白按"未设置"处理 ⇒ 回落到环境变量/内置集/在线兜底）。
-fn explicit_bundle(raw: Option<&str>) -> Option<BundleSource> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| BundleSource::Explicit(s.to_owned()))
-}
-
 #[async_trait]
 impl CompileRunner for EmbeddedRunner {
     async fn compile(&self, req: CompileRequest, cancel: CancellationToken) -> CompileOutcome {
         self.build().await.compile(req, cancel).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// bundle 源：空串/纯空白 = 未设置（回落环境变量/内置集/在线兜底）；非空即显式来源。
-    ///
-    /// 完整优先级（显式 > 环境 > 内置集 > 在线兜底）的用例在 `latteset_tectonic::resolve_source`
-    /// —— 放那边才跑得起来（`cargo test -p latteset` 在本机有 Tauri 工具链边界，见 testing.md）。
-    /// 缓存目录优先级的单测同理在 `latteset_tectonic::resolve_cache_dir`（T22 B3 起三处共用）。
-    #[test]
-    fn bundle_comes_from_non_empty_setting_only() {
-        assert_eq!(
-            explicit_bundle(Some(r"  file:///E:/bundle  ")),
-            Some(BundleSource::Explicit("file:///E:/bundle".to_owned())),
-            "设置值要 trim 后原样当显式来源"
-        );
-        assert_eq!(explicit_bundle(Some("")), None);
-        assert_eq!(explicit_bundle(Some("   ")), None);
-        assert_eq!(explicit_bundle(None), None);
     }
 }

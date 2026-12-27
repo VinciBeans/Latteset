@@ -143,11 +143,7 @@ pub fn run() {
                     latteset_tectonic::cache_dir_from_env(),
                     app.path().app_cache_dir().ok(),
                 );
-                let explicit = explicit_bundle
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| latteset_tectonic::BundleSource::Explicit(v.to_owned()));
+                let explicit = latteset_tectonic::explicit_bundle(explicit_bundle.as_deref());
                 let env = std::env::var_os(latteset_tectonic::BUNDLE_ENV)
                     .map(|_| latteset_tectonic::bundle_from_env());
                 let bundle =

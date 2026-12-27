@@ -621,7 +621,7 @@ fn build_runner(
     tectonic: &TectonicSettings,
 ) -> Arc<dyn CompileRunner> {
     let mut lib = TectonicLibRunner::new(fs, progress);
-    let cache = pick_cache(
+    let cache = latteset_tectonic::resolve_cache_dir(
         tectonic.cache_dir.clone(),
         latteset_tectonic::cache_dir_from_env(),
         host_cache_dir(),
@@ -629,25 +629,9 @@ fn build_runner(
     if let Some(cache) = cache {
         lib = lib.with_cache_dir(cache);
     }
-    let bundle = explicit_bundle(tectonic.bundle.as_deref())
+    let bundle = latteset_tectonic::explicit_bundle(tectonic.bundle.as_deref())
         .unwrap_or_else(latteset_tectonic::bundle_from_env);
     Arc::new(lib.with_bundle(bundle))
-}
-
-/// 缓存目录优先级（纯函数，单测直接打）：显式设置 > 环境变量 > 宿主默认。
-fn pick_cache(
-    explicit: Option<PathBuf>,
-    env: Option<PathBuf>,
-    host: Option<PathBuf>,
-) -> Option<PathBuf> {
-    explicit.or(env).or(host)
-}
-
-/// 设置里的 bundle 源（空串/纯空白按"未设置"处理 ⇒ 回落到环境变量/上游默认）。
-fn explicit_bundle(raw: Option<&str>) -> Option<latteset_tectonic::BundleSource> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| latteset_tectonic::BundleSource::Explicit(s.to_owned()))
 }
 
 /// 宿主默认缓存目录：配置目录（`<…>/com.latteset.app`）的同级 `cache`。
