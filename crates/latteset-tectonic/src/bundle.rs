@@ -76,6 +76,17 @@ pub fn resolve_source(
     BundleSource::Default
 }
 
+/// bundle 源（设置面 → [`BundleSource`]）：trim 后非空 ⇒ [`BundleSource::Explicit`]；
+/// 空串/纯空白/`None` ⇒ `None`（调用方再走 [`resolve_source`] 的环境变量/内置集/在线兜底）。
+///
+/// GUI 壳与 headless 每趟装配各调一次；解析规则是产品语义，放本 crate 才能被 `cargo test`
+/// 覆盖（外壳的 `cargo test` 在本机有 Tauri 工具链边界，见 docs/dev/testing.md）。
+pub fn explicit_bundle(raw: Option<&str>) -> Option<BundleSource> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| BundleSource::Explicit(s.to_owned()))
+}
+
 // ===================== 首启 format 预热：在线源的零网络判定（T18 修复） =====================
 //
 // 背景（阶段③ T18 缺陷）：`network-bundle` 特性打开时，上游 `detect_bundle` 对 http(s) 源
@@ -838,6 +849,19 @@ mod tests {
         assert_eq!(bundle_digest(&mut *bundle).expect("digest"), "c".repeat(64));
     }
 
+    /// 设置里的 bundle 源：trim 后非空才当显式来源；空串/纯空白/`None` = 未设置（回落后续来源）。
+    #[test]
+    fn explicit_bundle_only_wins_when_non_empty() {
+        assert_eq!(
+            explicit_bundle(Some(r"  file:///E:/bundle  ")),
+            Some(BundleSource::Explicit("file:///E:/bundle".to_owned())),
+            "设置值 trim 后原样当显式来源"
+        );
+        assert_eq!(explicit_bundle(Some("")), None, "空串 = 未设置");
+        assert_eq!(explicit_bundle(Some("   ")), None, "纯空白 = 未设置");
+        assert_eq!(explicit_bundle(None), None, "未填 = 未设置");
+    }
+
     /// ADR-0016 候选 A：来源优先级 = 显式设置 > 环境变量 > 随包内置集 > 在线兜底。
     #[test]
     fn bundle_source_priority_is_explicit_env_shipped_online() {
@@ -1173,4 +1197,3 @@ mod tests {
         }
     }
 }
-

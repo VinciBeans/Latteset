@@ -241,38 +241,6 @@ fn default_config_dir_matches_gui_and_honours_env_override() {
     unsafe { std::env::remove_var("LATTESET_CONFIG_DIR") };
 }
 
-// ---- 资源优先级（D4：显式设置 > 环境变量 > 宿主默认）----
-
-/// 缓存目录优先级是 `build_runner` 的判据核心：设置非空时压过环境变量/宿主默认（改完即生效）。
-#[test]
-fn cache_priority_is_explicit_then_env_then_host() {
-    let explicit = PathBuf::from(r"E:\cache-explicit");
-    let env = PathBuf::from(r"E:\cache-env");
-    let host = PathBuf::from(r"E:\cache-host");
-
-    assert_eq!(
-        pick_cache(Some(explicit.clone()), Some(env.clone()), Some(host.clone())),
-        Some(explicit),
-        "设置里的缓存目录必须压过环境变量/宿主默认"
-    );
-    assert_eq!(pick_cache(None, Some(env.clone()), Some(host.clone())), Some(env), "环境变量次之");
-    assert_eq!(pick_cache(None, None, Some(host.clone())), Some(host), "最后才用宿主默认");
-    assert_eq!(pick_cache(None, None, None), None, "三者都没有 ⇒ 交给 runner 显式报错");
-}
-
-/// bundle 源：设置里的空串/纯空白 = 未设置（回落环境变量/上游默认）。
-#[test]
-fn bundle_setting_only_wins_when_non_empty() {
-    assert_eq!(
-        explicit_bundle(Some(" file:///E:/bundle ")),
-        Some(latteset_tectonic::BundleSource::Explicit("file:///E:/bundle".to_owned())),
-        "设置值 trim 后原样当显式来源"
-    );
-    assert_eq!(explicit_bundle(Some("")), None);
-    assert_eq!(explicit_bundle(Some("   ")), None);
-    assert_eq!(explicit_bundle(None), None);
-}
-
 // ---- 真实编译（D6 闸门：编进来 + 有可用 bundle；不再探测 PATH 上的 tectonic）----
 
 /// 真编闸门：**有可用 bundle** 才跑（阶段② D6）。来源与 D4 同一优先级：

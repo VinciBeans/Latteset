@@ -30,7 +30,7 @@ pub mod synctex;
 
 pub use bundle::{
     BundleSource, CACHE_KEEP_ENV, CacheGcReport, bundle_digest, cache_keep_from_env,
-    current_bundle_digest, gc_cache, missing_package_hint, online_bundle_cached_digest,
+    current_bundle_digest, explicit_bundle, gc_cache, missing_package_hint,
     open_bundle, resolve_cache_dir, resolve_source,
 };
 pub use io::{CANCEL_MESSAGE, IoCapture, TectonicIo, format_file_name};
@@ -160,4 +160,3 @@ pub const BIBER_PASS_MISSING_NOTE: &str =
 ///
 /// 第 2 条是关键：带 biber 的文档我们根本没解析引用 ⇒ 必须退回 `Quick`，让 ㉘ 的提示亮着。
 pub const CONVERGENCE_SUPPORTED: bool = true;
-
