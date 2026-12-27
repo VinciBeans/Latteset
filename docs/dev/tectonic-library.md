@@ -8,7 +8,7 @@
 
 - **是什么**：把 Tectonic 引擎 crate 直接嵌进产品进程——自持 I/O 层（`IoProvider`：内存直喂输入 + 输出捕获 + format 自管）驱动 `CoreBridgeLauncher` → `TexEngine` → `XdvipdfmxEngine::process`，PDF 收尾原子替换到项目根。
 - **唯一形态，不是构建变体**：子进程路径（`tectonic.exe` 命令构造、`-C` 缓存判定、进程树杀、stdout `[N]` 页进度）与 `tectonic-lib` feature / `LATTESET_TECTONIC_LIB` / `settings.tectonic.lib_form` **已全部删除**（`crates/latteset-infra/src/{runner.rs,tectonic/}` 整文件删除；`infra` 不再有 runner / tectonic 模块）。
-- **所有构建都需要 vcpkg**：`latteset-tectonic` 是 `src-tauri` 与 `crates/latteset-server` 的**非可选依赖**，不是"发布构建才带"的变体。`npm run tauri dev/build`、`cargo check/test -p latteset-server/-p latteset`、CI 默认 Windows 档、CLI 构建全部要过 §2 的环境前置。
+- **涉及内嵌引擎的构建都需要 vcpkg**：`latteset-tectonic` 是 `src-tauri` 与 `crates/latteset-server` 的**非可选依赖**，不是"发布构建才带"的变体（core/infra 两层无 C 链依赖，可 `cargo test -p` 直跑）。`npm run tauri dev/build`、`cargo check/test -p latteset-server/-p latteset`、CI 默认 Windows 档、CLI 构建全部要过 §2 的环境前置。
 - **不启动外部进程、不读用户 TeX Live**：biber / makeindex / glossaries **不会**被自动运行（biber 的实测口径见 §4.3）。产品**没有回退形态**——bundle/缓存配置错误走 runner 的显式失败文案，不悄悄降级。
 - **ADR-0010 的第二落点**：`latteset-infra` 仍是默认依赖图里文件系统与进程的唯一落点；本 crate 是**外部依赖与 C 链的第二个落点**（ADR-0012 的 X-5 例外登记，见 §7）。
 - **随包分发（③段，ADR-0016 候选 A）**：产品默认 bundle = **随包精简宏包集**（`src-tauri/resources/tectonic-bundle.zip`，517 文件 / 30.43 MiB zip / digest `9e8c63ca…`）⇒ **离线开箱**；在线完整集 / 本地目录是用户显式选项。许可材料随安装包（`licenses/`，308 文件 / 48.95 MiB）。**最终安装包（T19 实测）：NSIS 88.46 MiB / MSI 109.63 MiB ≤200 MB**。细节见 §2.1、§4.5。
@@ -33,7 +33,7 @@
 - **本机 DSH 会话的额外一步**：若工作区被沙箱打了 **Low 完整性标签**（现象是 `cl.exe D8050` / `lib.exe LNK1104`），必须把 `TMP`/`TEMP` 指到工作区内目录再跑构建：`$env:TMP=$env:TEMP='<repo>\src-tauri\target\.tmp'`。根因、`icacls` 彻底修法与绕法见 [troubleshooting.md](../troubleshooting.md)「D8050 / LNK1104」条。**CI 与普通终端没有这个标签，不需要这一步。**
 - **构建代价（三项 `[未测]`）**：干净机器冷/热墙钟、峰值内存、安装包体积增量均未测；CI 内嵌档冷构建记录为 +15–20 min，靠 `rust-cache` 与 `installed/` 缓存缓解（见 `.github/workflows/ci.yml` 的 `build-windows`）。
 
-**CI**：Windows 默认档就是内嵌档——checkout 钉 rev 的 vcpkg → bootstrap → 缓存 `installed/`+`downloads/` → 装六端口 → `-Mode check` → **无条件构建 release CLI**（`-Mode cli`；它是代表集 bundle 生成与离线首编的共同前置，T22 B2，**不得**塞回缓存分支）→ 代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）→ `make-bundle.mjs` 打产品 zip + 自校验 → **离线首编验收**（坏代理 + 随包 zip + `validate-pdf`）→ `-Mode test` → `-Mode tauri build` → **安装包体积门禁 ≤200 MB**。**不再有** `build-windows-tectonic-lib` 窄触发档（D5）。Ubuntu 档只跑前端 + core/infra（server 已非可选内嵌，Linux 不跑 server，R11 决策）。
+**CI**：三个 job 按 `changes` 档位门控（纯文档全跳 / 纯前端只 Linux / 其余全量，见 [CONTRIBUTING.md](../../CONTRIBUTING.md)「CI 分层运行」）；Windows 默认档就是内嵌档——checkout 钉 rev 的 vcpkg → bootstrap → **打 freetype GitHub 镜像补丁（`ci/patches/vcpkg-freetype-github-mirror.patch`，GitLab 归档缓存格式变更的本地补丁）** → 缓存 `installed/`+`downloads/` → 装六端口 → `-Mode check` → **无条件构建 release CLI**（`-Mode cli`；它是代表集 bundle 生成与离线首编的共同前置，T22 B2，**不得**塞回缓存分支）→ 代表集缓存/重建（`test_file/tectonic-bundle`，digest `9e8c63ca…`；未命中则 `gen-bench-bundle.mjs` 重建）→ `make-bundle.mjs` 打产品 zip + 自校验 → **离线首编验收**（坏代理 + 随包 zip + `validate-pdf`）→ `-Mode test` → `-Mode tauri build` → **安装包体积门禁 ≤200 MB**。**不再有** `build-windows-tectonic-lib` 窄触发档（D5）。Ubuntu 档只跑前端 + core/infra（server 已非可选内嵌，Linux 不跑 server，R11 决策）。
 
 ### 2.1 打包 / 分发入口（③段）
 
@@ -42,7 +42,7 @@
 | `node scripts/gen-bench-bundle.mjs --phase=all` | 从上游 `default_bundle_v33.tar` 按需取文件生成/合并 `test_file/tectonic-bundle`（517 文件、`SHA256SUM`、digest `9e8c63ca…`）；覆盖六档 + beamer + biblatex/bibtex + Fandol 四款 + lmodern 全字号（**测试夹具，不入库**） |
 | `node scripts/make-bundle.mjs --max-zip-mb=120` + `--verify` | 把源目录打成**确定性** `src-tauri/resources/tectonic-bundle.zip`（30.43 MiB；同输入同 zip），自校验 + raw zip 体积门禁 |
 | `node scripts/make-notices.mjs --check` / `--collect` | 许可资源离线一致性复核（CI 门禁）/ 换 bundle 后重采集 `src-tauri/resources/licenses/` |
-| `npm run tauri:build` | 唯一发布入口：wrapper 先跑上面两步，再 `npx tauri build`（NSIS + MSI） |
+| `npm run tauri:build` | 唯一发布入口：wrapper 先跑 `make-bundle.mjs`（打 zip + `--verify` 自校验），再 `npx tauri build`（NSIS + MSI）；`make-notices.mjs --check` 由 CI 独立执行、本地不跑 |
 
 - **随包资源**（`tauri.conf.json` `bundle.resources`）：`resources/tectonic-bundle.zip` → 安装目录 `tectonic-bundle.zip`（运行时 `<resource_dir>/tectonic-bundle.zip`）；`resources/licenses` → 安装目录 `licenses/`。`.fmt` **不随包**（首启预热生成，见 §4.6）。
 - **安装包体积（本机 2026-11-21 T19 终版实测）**：NSIS **92,755,399 B = 88.46 MiB**、MSI **114,954,456 B = 109.63 MiB**，均 ≤ 200 MB 产品上限（含随包 zip 30.43 MiB + `licenses/` 解包 48.95 MiB）。CI 在打包后自动打印并硬门禁 ≤200 MB。
@@ -113,7 +113,7 @@
 **风险**：
 
 - **bundle 分发（③段已落地，ADR-0016 候选 A）**：默认随包精简集（30.43 MiB / 517 文件）⇒ 离线开箱；完整 bundle ≈2.88 GB 不随包；缺包走"显式切在线完整集 / 补本地 bundle"通道（**不静默回退**）。**残余风险 R-L10**：Fandol 源码取自社区镜像、**未做"源码 → OTF"重建验证**（需 Adobe AFDKO）；已如实登记在许可审计 §8.6，不阻断发包。
-- **构建面变重**：所有构建（含 `tauri dev`、CI）都需要 vcpkg + 六端口；缺一个 port 即整仓构建硬失败。构建代价三项（干净机器冷/热墙钟、峰值内存）`[未测]`。
+- **构建面变重**：涉及内嵌引擎的构建（workspace 级、`tauri dev/build`、`lib:*`、CI Windows 档）都需要 vcpkg + 六端口；缺一个 port 即整仓构建硬失败（core/infra 两层无 C 链依赖）。构建代价三项（干净机器冷/热墙钟、峰值内存）`[未测]`。
 - **没有回退形态**：内嵌引擎的 bug 没有"切回子进程"的逃生门；C 层 abort/panic 不可树杀，取消延迟如实写进 UI。
 - **U-14（子目录 `\include` + 中文路径）**：T9 内嵌形态已跑绿，T19 在**随包集内**复验（中文根文件名 + `章节/` `\include`，exit 0 / 3 页 / 0 个 U+FFFD，产品自建 `tmp/章节/*.aux`）；CI 夹具仍待补。
 - **安装包体积已受控**：NSIS 88.46 MiB / MSI 109.63 MiB ≤200 MB（T19 终版）；`licenses/` 解包 48.95 MiB 是主要增量。

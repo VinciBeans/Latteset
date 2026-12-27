@@ -1,6 +1,6 @@
 # Latteset 端到端 GUI 测试（WebDriver）
 
-> 本链路为**备选**：项目的 e2e 以 **tauri server MCP 驱动真实窗口**为主（见 [docs/troubleshooting.md](../../docs/troubleshooting.md)「真机验收清单」），WebDriver 方案为半配置状态。
+> 本链路为**备选**：项目的 e2e 以 **tauri server MCP 驱动真实窗口**为主（见 [docs/dev/testing.md](../../docs/dev/testing.md)「真机验收（GUI）」），WebDriver 方案为半配置状态。
 
 按 **testing-tauri-apps** skill 的 WebDriver 方案：`tauri-driver`（中介）+ `msedgedriver`（Windows 底层，wry=WebView2/Edge）+ **WebdriverIO**。
 
@@ -37,7 +37,7 @@ cd ../..
 #    冒烟即可：
 npm run dev
 #    —— 若要“自动打开项目 + 测量重载耗时”，用绝对路径启动 vite：
-$env:VITE_LATTESET_PROJECT="C:\path\to\某个tex项目"   # 例如 ...\tex-presso\test_file\projects\multifile
+$env:VITE_LATTESET_PROJECT="C:\path\to\某个tex项目"   # 例如 <repo>\test_file\projects\bench\ 下任一档（先 node scripts/gen-bench-projects.mjs 生成夹具；夹具不入库）
 npm run dev
 
 # 6. 跑测试

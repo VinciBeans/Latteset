@@ -4,7 +4,7 @@
 
 ## 上手
 
-**环境前置**：Windows 10/11（首发平台）、Node ≥18、Rust **msvc** toolchain、WebView2 Runtime（Win11 自带）、**vcpkg**（内嵌 Tectonic 的 C 链：`x64-windows-static-release` 六端口）。**所有构建（含 `npm run tauri dev` 与 CI）都需要 vcpkg 环境**——统一入口是 `scripts/with-tectonic-lib.ps1`，先用 `npm run lib:check` 自检（缺项给可执行修复命令）。**不需要** TeX Live / MiKTeX，也**不要求 PATH 上有 `tectonic`**（子进程形态已删除，ADR-0015 决策 2；`synctex.exe` 只留给复核脚本）。发行形态：**随包精简宏包集**（`src-tauri/resources/tectonic-bundle.zip`，517 文件 / 30.43 MiB）⇒ 离线开箱；许可资源 `src-tauri/resources/licenses/`（48.95 MiB）随安装包；**T19 终版安装包 NSIS 88.46 MiB / MSI 109.63 MiB（≤200 MB 门禁）**。本机若在受限沙箱会话（工作区带 Low 完整性标签）里构建，另需把 `TMP`/`TEMP` 指到工作区内目录，见 [../troubleshooting.md](../troubleshooting.md)。
+**环境前置**：Windows 10/11（首发平台）、Node ≥18、Rust **msvc** toolchain、WebView2 Runtime（Win11 自带）、**vcpkg**（内嵌 Tectonic 的 C 链：`x64-windows-static-release` 六端口）。**涉及内嵌引擎的构建（workspace 级 cargo、`npm run tauri dev/build`、`lib:*`、CI Windows 档）都需要 vcpkg 环境**（`latteset-core`/`latteset-infra` 两层无 C 链依赖，`cargo test -p` 可直跑）——统一入口是 `scripts/with-tectonic-lib.ps1`，先用 `npm run lib:check` 自检（缺项给可执行修复命令）。**不需要** TeX Live / MiKTeX，也**不要求 PATH 上有 `tectonic`**（子进程形态已删除，ADR-0015 决策 2；`synctex.exe` 只留给复核脚本）。发行形态：**随包精简宏包集**（`src-tauri/resources/tectonic-bundle.zip`，517 文件 / 30.43 MiB）⇒ 离线开箱；许可资源 `src-tauri/resources/licenses/`（48.95 MiB）随安装包；**T19 终版安装包 NSIS 88.46 MiB / MSI 109.63 MiB（≤200 MB 门禁）**。本机若在受限沙箱会话（工作区带 Low 完整性标签）里构建，另需把 `TMP`/`TEMP` 指到工作区内目录，见 [../troubleshooting.md](../troubleshooting.md)。
 
 ```bash
 npm install
@@ -68,4 +68,4 @@ npm run tauri dev      # 构建 Rust + 起 vite + 真窗口（GUI 测试必须�
 | [../cli.md](../cli.md) | headless CLI / MCP 使用 |
 | [../archive/](../archive/) | 已归档原文（含调研证据）与归档索引 |
 
-AI 协作规范（工作流、验证纪律、禁止项）见 [../../AGENTS.md](../../AGENTS.md)。
+AI 协作规范（工作流、验证纪律、禁止项）见 [../../CONTRIBUTING.md](../../CONTRIBUTING.md)。

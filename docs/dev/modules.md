@@ -44,7 +44,7 @@ scheduler（core）
 ├── queue.rs        —— 合并队列（纯逻辑，无 IO）
 ├── policy.rs       —— 失败语义决策表（纯函数）
 ├── runner.rs       —— CompileRunner trait + CompileRequest/CompileOutcome（core 定义）
-└── scheduler.rs    —— actor 主循环（唯一写者，状态全在 task 内）
+└── actor.rs        —— actor 主循环（唯一写者，状态全在 task 内）
 
 latteset-infra
 └── synctex.rs / storage.rs / watch.rs / fs.rs / proc.rs / snippet.rs —— 无编译 runner（子进程 runner 已删除）
@@ -152,7 +152,7 @@ pub struct NoProgress;                          // 全空实现（headless / 测
 - **非权威**：终态一律以 `CompileOutcome` 为准，UI 只在运行中采纳中间态；
 - **中间态可能晚于终态抵达**（收尾补发 / 事件调度顺序）：故中间态**必须走独立事件**（`compile-progress` / `compile-errors` / `compile-preview`），前端配 `phase === "running"` 守卫——复用终态事件名会让晚到的中间态顶掉权威列表（真机实测：超时诊断 1 条被 30 条中间态覆盖后才发现的）。
 
-### 2.5 scheduler.rs — actor 主循环（core）
+### 2.5 actor.rs — actor 主循环（core）
 
 ```rust
 pub enum SchedulerCommand {
@@ -248,7 +248,7 @@ pub enum FailureKind { Timeout, ContentError, Aborted }
 | `compile-notice` | runner 成功路径 | 能力边界告知（内嵌不跑外部工具，见 §2.7） |
 | `compile-preview` | 趟边界合成部分 PDF | `pages` 只增不减；路径恒为 `tmp/<stem>.preview.pdf` |
 
-- **页进度不是 stdout `[N]`**：那路子进程通道已删除。`CompileProgress::pages` 的 trait 注释仍写着"来自 `[N]` 标记"（服务过子进程时代）——**以本表为准**。
+- **页进度不是 stdout `[N]`**：那路子进程通道已删除；`CompileProgress::pages` 的 trait 注释已同步改写为内嵌口径（每趟收尾从捕获的 `<stem>.xdv` 数完整页）——**以本表为准**。
 - **错误提前量 `[未测]`**：原 `live_errors` 用例（断言首个实时错误距编译结束 ≥100 ms）依赖 latexmk 时代"`.log` 按页 flush"，已随引擎路径删除；内嵌形态的中间错误只在引擎报 `Error` 状态时出现，真实提前量没有真机读数。
 - **超时取证**：`timeout_evidence_text(log, status_tail, observed_pages)` —— 捕获的 `.log`（内嵌形态**边写边在内存里**）+ 状态环尾部（含 `Note`/`Error`）+ 已上报最大页（不足时补一行 `[N]` 交回同一套解析），不新造判据；诊断文案来源从"日志"改为"**引擎输出**"。手动终止（`Aborted`）按设计不产证据条目。
 - **只报致命错误（终态）**：`entries_from_log(text, warnings = false)` 丢掉 `Overfull`/`Underfull`/`LaTeX Warning`（实测：一次失败的长文档 30 条消息里 27 条是 `Overfull`，会把致命条目挤出可视区）；完整清单（含警告）由终态给出。中间态与终态**刻意分事件**，晚到的中间态不得顶掉权威列表。
@@ -261,10 +261,10 @@ pub enum FailureKind { Timeout, ContentError, Aborted }
 | 项 | 内容 |
 |---|---|
 | 位置 | **独立 workspace 成员** `crates/latteset-tectonic/`（`Cargo.toml` + `build.rs` + `src/{lib,io,status,bundle,runner,synctex}.rs` + `examples/`） |
-| 依赖关系 | 依赖闭包拉 C/C++ 链（freetype2/graphite2/harfbuzz/ICU/fontconfig/libpng 外部探测，失败即 build script panic）。**`latteset-infra` 不依赖它**（ADR-0010/0012 硬约束）；`src-tauri` 与 `crates/latteset-server` 以**非可选依赖** + `features = ["network-bundle"]` 挂载 ⇒ **所有构建都需要 vcpkg**。根 `Cargo.toml` 的 `default-members` 已删除——它不再是"发布构建才带"的可选变体 |
+| 依赖关系 | 依赖闭包拉 C/C++ 链（freetype2/graphite2/harfbuzz/ICU/fontconfig/libpng 外部探测，失败即 build script panic）。**`latteset-infra` 不依赖它**（ADR-0010/0012 硬约束）；`src-tauri` 与 `crates/latteset-server` 以**非可选依赖** + `features = ["network-bundle"]` 挂载 ⇒ **凡涉及 src-tauri / server / CLI 的构建都需要 vcpkg**（core/infra 两层无 C 链依赖，可 `cargo test -p` 直跑）。根 `Cargo.toml` 的 `default-members` 已删除——它不再是"发布构建才带"的可选变体 |
 | 构建前置 | `build.rs` 在 Windows 补发静态 ICU 需要的 MSVC 隐式系统库（`advapi32` 等 8 个）。**不加它 `cargo check` 过、`cargo test`/example 链接必失败**（`icuuc.lib(wintz.ao)` 未解析 `__imp_RegCloseKey`）；出发点是 vcpkg 自己的 `lib/pkgconfig/icu-uc.pc` 的 `baselibs` |
 | 装配 | **两个入口各一处**，都只构造 `TectonicLibRunner`（没有形态判定、没有 feature）：GUI 是 `src-tauri/src/runner.rs` 的薄壳 `EmbeddedRunner`（**每趟编译读一次设置** ⇒ 资源改动即生效）；headless 是 `crates/latteset-server/src/lib.rs` 的 `build_runner`（装配期读 `Session.settings.tectonic`，D4）。**缓存目录优先序两处一致：显式设置 > 环境变量 > 宿主默认**（`pick_cache` 纯函数 + 单测）；**bundle 走 `resolve_source`**：显式 > env > 随包内置集 > 在线兜底（headless 无随包档） |
-| **构建入口（唯一落点）** | `scripts/with-tectonic-lib.ps1`（`-Mode check|tauri|test|cli`；npm：`lib:check` / `tauri dev|build` / `lib:test` / `lib:cli`）：校验 vcpkg 检出与 triplet 依赖（缺项给可执行修复命令，而不是让 build script panic）→ 设 5 个环境变量 + 给 `RUSTFLAGS` 补 `-Ctarget-feature=+crt-static` → 跑命令。**别再在别处抄这套环境**；CI 的 `build-windows` 档也走它。**打包链路**：`-Mode tauri build` 先运行 `scripts/make-bundle.mjs`（确定性 zip + `--verify` 自校验 + zip ≤120 MiB 门禁）与 `scripts/make-notices.mjs --check`（许可资源离线一致性），再 `npx tauri build`；CI 另记安装包体积（≤200 MB） |
+| **构建入口（唯一落点）** | `scripts/with-tectonic-lib.ps1`（`-Mode check|tauri|test|cli`；npm：`lib:check` / `tauri dev|build` / `lib:test` / `lib:cli`）：校验 vcpkg 检出与 triplet 依赖（缺项给可执行修复命令，而不是让 build script panic）→ 设 5 个环境变量 + 给 `RUSTFLAGS` 补 `-Ctarget-feature=+crt-static` → 跑命令。**别再在别处抄这套环境**；CI 的 `build-windows` 档也走它。**打包链路**：`-Mode tauri build` 先运行 `scripts/make-bundle.mjs`（确定性 zip + `--verify` 自校验 + zip ≤120 MiB 门禁），再 `npx tauri build`；`scripts/make-notices.mjs --check`（许可资源离线一致性）是 CI `build-windows` 档的独立步骤、本地不跑；CI 另记安装包体积（≤200 MB） |
 | 随包资源（③段 ADR-0016 候选 A） | **产品精简宏包集** `src-tauri/resources/tectonic-bundle.zip`（**517 文件 / 52.02 MiB 解包 / 30.43 MiB zip**，digest `9e8c63ca…`；单个 `.zip` ⇒ 上游 `ZipBundle`，不是 500+ 文件）；**许可资源** `src-tauri/resources/licenses/`（308 文件 / 48.95 MiB：NOTICE、261 份许可文本、Fandol 源码、TL patch、可复核清单），都经 `tauri.conf.json` `bundle.resources` 映射到安装目录。`.fmt` **不随包**（首启预热生成） |
 | 预热（首启 format） | `runner::prewarm_format(&BundleSource, &Path) -> PrewarmOutcome`（`Generated / AlreadyCached / SkippedNoBundle / Failed`）：只跑 initex+dump、**不跑用户文档**、原子落盘（`.fmt.tmp` → rename）、失败静默**不留半成品**；`src-tauri` setup 末尾 `spawn_blocking` 派发，结果只记日志、不影响启动。**与首编互斥**：进程级 `PrewarmGate`（`Idle/Running/Done/Failed` + `Condvar`）+ 编译入口 `wait_for_prewarm()`（预热中则首编等它结束再判缓存命中；超时 60 s 按"无缓存"继续）。**在线源零网络判定**：`bundle::prewarm_plan` 在 `open_bundle` 之前纯决策——本地源（随包/目录/`file://`）⇒ `Prewarm{only_cached:false}`；在线源只读检查 `<cache>/hashes/<sanitize(url)>`（64hex digest + 同名 `.lock` ≤7 天）+ `data/<digest>/` 非空，齐全才 `Prewarm{only_cached:true}`，否则 `Skip` ⇒ 启动**不联网、不建目录** |
 | 运行期配置（2 个环境变量，均被设置覆盖） | `LATTESET_TECTONIC_BUNDLE`（bundle 源：`file:///…` 或**相对路径**；`none`/`off` = 不要 bundle；未设 = 走**随包内置集**，release 有资源目录时）、`LATTESET_TECTONIC_CACHE`（产品缓存目录，覆盖宿主默认值）。`LATTESET_TECTONIC_LIB` **已删除**（启动时检测到会打一条 warn，`latteset_infra::warn_removed_env_overrides`，幂等）。设置面见 §6「引擎页」 |
@@ -486,7 +486,7 @@ pub fn diagnose(msg: &LogMessage) -> Option<Diagnosis>;
 - 超时**进问题面板**：`CompileOutcome::Timeout { entry }`，条目由 runner 现场采集证据构造（是否首编 / `.tex` 源文件数 / **引擎输出**已排版到第几页；证据 = `.log` + 已捕获输出尾部 + 流式最大页，见 §2.6.1）；手动终止（`Aborted`）不产证据条目；
 - 两类判据：有页输出 → `compile_timeout`（在推进，只是比上限慢）；无任何页输出 → `compile_timeout_stalled`（可能仍在做前置处理，也可能真卡住——**不武断说"卡住"**）；
 - **强判据优先**：证据文本里已有致命错误 → 直接报那条错误且**不给**一键按钮（提高超时救不了）；
-- `suggested_timeout_secs` 阶梯 `300 → 900 → 1800`，**首编直接跳 900**（首编最慢，让用户在注定不够的 300s 上再等一次代价过高）；`ErrorList.vue` 据此渲染「提高到 Ns 并重试」，点击后 `update_settings` → `compile_now`（顺序固定：先改设置再重跑）。
+- `suggested_timeout_secs` 阶梯 `300 → 900 → 1800`，**首编直接跳 900**（首编最慢，让用户在注定不够的 300s 上再等一次代价过高）；`ErrorList.vue` 据此渲染「提高到 N 秒并重试」（N = `suggested_timeout_secs`，动态值），点击后 `update_settings` → `compile_now`（顺序固定：先改设置再重跑）。
 
 ## 5. SyncTeX（synctex 大模块）
 
@@ -505,7 +505,8 @@ synctex（core）              synctex（latteset-infra）
 ├── model.rs                 └── synctex.rs —— SyncTexProvider 的两个实现
 ├── provider.rs                  · SyncTexSelf（默认，自解析：gzip 解压 + 几何查询）
 ├── parse.rs —— .synctex 解析    · SyncTexCli（LATTESET_SYNCTEX=cli，含竞争重试）
-└── classify.rs —— 反向命中目标分类（roadmap ㉒，纯逻辑）
+├── classify.rs —— 反向命中目标分类（roadmap ㉒，纯逻辑）
+└── resolve.rs —— 反向解析入口（`resolve_inverse` / `pdf_path_for_root`）
 ```
 
 ```rust
@@ -692,6 +693,9 @@ pub fn compile_request_manual(ctx: ComposeContext<'_>) -> Option<CompileRequest>
 | synctex_forward / inverse | 调 provider（失败按 100/200/300ms 退避重试）；`inverse` 输出 `InverseResultDto{source,note}`：命中生成产物/项目外文件时就近回落，落空则只给提示（㉒） |
 | get_settings / update_settings | 读快照 / apply_patch → 校验 → 写盘（记录 hash，供 watch 自写盘过滤）→ 广播 settings-changed。**root_file 分支**：`Some(rel)` 先按 D8 解析为项目内绝对路径（失败即拒绝、**不落盘**）；`null` → 回到自动探测（复用 `detect_root`）；随后**同步内存 `ProjectState.root_file`**——漏掉这一步的症状是「选了根文件仍报未确定根文件，必须重开项目」 |
 | open_licenses(kind) | 打开随安装包分发的许可材料（③段 T21 的 About 入口）：`kind ∈ notices \| sources`（`notices` = `THIRD-PARTY-NOTICES.md`；`sources` = GPL 字体 Corresponding Source 目录）。**只读、不接受路径**：目标由 `resource_dir()/licenses/` + 固定文件名算出（debug 构建回退 `src-tauri/resources/licenses/`）；`.md` 无关联程序时退回"在文件管理器中定位"，缺失/未知 kind 给可行动错误，不静默失败。真机点击 `[未测-环境限制]`（WebView2 不渲染），数据面由 bindings 13/13 + vitest 覆盖 |
+| compile_math | 公式预览（roadmap ㊸ 切片 3）：把**光标所在的那一个公式**连项目导言区单独编译成单页 PDF。隔离（硬要求）：落点 `<项目>/tmp/snippet/<键>/`、**独立 project_root、不经调度器**（不产出 `compile-status`/`pdf-updated`、不碰权威 `<stem>.pdf`）；与主编译共用 `build_compile_runner` 装配口径；偏移由前端做 UTF-16→UTF-8 换算（§9.1 `ipc.compileMath`） |
+| get_outline | 文档大纲（roadmap ⑦a 起**增量语义**）：`buffers` 只传变化过的缓冲（避免每次编译推全部打开文件的全文）、`open_paths` 传当前打开标签（后端据此淘汰已关闭文件的缓冲）、`files` 为无根文件时的兜底清单；未变化文件由 core `OutlineCache` 按内容指纹复用扫描结果——**每次仍重新取内容**（缓冲优先，否则读盘），外部改动不会被缓存钉住 |
+| set_window_theme | 原生标题栏主题（Windows DWM 沉浸式深色）：传**设置值**（`light\|dark\|system`）而非解析后的深浅（`system` 交给系统跟、tao 监听主题变化；前端推解析结果会在用户切系统主题后卡在旧值）；窗口刚出现那一下由 `setup` 直接从磁盘设置定色——只靠这条命令会先闪一条白标题栏 |
 
 > **已删除的命令**：`list_engines`（引擎清单）、`probe::find_in_path` / `EngineInfo` 类型随 ADR-0015 ①段一起删除；`lib_form_available`（是否编入库形态）、`engine_form` 命令与 `EngineForm` / `EngineFormDto` 类型随**②段（内嵌唯一）**删除——没有形态可选，就没有"形态可用性"与"形态位"这两个命令。`LATTESET_TEX_ENGINES` 与 `LATTESET_TECTONIC_LIB` 均已删除——启动时检测到会各打一条 warn「已删除，忽略」（`latteset_infra::warn_removed_env_overrides`，幂等）。当前命令面共 **19 条**（+③段 `open_licenses`；`src/bindings.ts` 与 Rust 侧一致，T19 bindings 核对 13/13 PASS、命令 19 条）。
 
@@ -734,7 +738,7 @@ crates/latteset-server
 
 ### 9.1 services（唯一碰 IPC 的层）
 
-**另有六份纯函数工具**（roadmap ㊿ 收敛，改前是各处手写一份；都是纯函数、可单测；`compileStatus` / `errorGroups` 为 T35–T42 新增）：
+**另有七份纯函数工具**（roadmap ㊿ 收敛，改前是各处手写一份；都是纯函数、可单测；`compileStatus` / `errorGroups` 为 T35–T42 新增）：
 
 | 文件 | 职责 | 为什么独立出来 |
 |---|---|---|
@@ -744,14 +748,16 @@ crates/latteset-server
 | `draftPatch.ts` | 草案层：LaTeX → 近似排版文本 | 纯函数（实时预览 v1） |
 | `compileStatus.ts` | `compileButtonText(phase)`：`queued → 排队中…` / `running → 排版中…` / 其余 → `编译` | 工具栏按钮与状态栏 phase 的进行态文案**只此一份**：后端只有 `queued/running` 两个进行相位，把排队说成「排版中…」会让用户以为引擎已在跑（A-18；PLAN 原"queued 保持「编译」+title"判据被 lead 裁决取代） |
 | `errorGroups.ts` | `groupErrors(errors, limit)`：去重（同文件 + 同首行/原因算一条，`count` 记重复次数）→ `items` / `hidden` / `total`；`MAX_DISPLAY = 30` 只作默认上限 | **计数唯一口径**：状态栏折叠头「N 个问题」、问题面板头部计数、`hidden` 文案都来自同一份 `grouped.total`；原先两处各算一遍会出现数字对不上（B-08）。`MAX_DISPLAY` 只作计算常量，**不进文案** |
+| `bundleSource.ts` | `bundleSourceKind(stored)`：存储值 → `shipped`/`online`/`local`；`bundleSourceLabel(kind)`：类别 → 中文名（设置面/错误面板共用）；`ONLINE_BUNDLE_URL` 常量（与后端 `bundle.rs` 的 `FORMAT_SERIAL = 33` 兜底地址一致） | bundle 来源三态的展示派生原先各处手写 ⇒ 设置面与错误面板的标签会漂移；现在只此一份（ADR-0016 候选 A） |
 
 `src/bindings.ts` 是**生成物**（调试构建启动时由 specta 覆盖，见 `src-tauri/src/lib.rs`），**禁止手改**。
 
 ```ts
 // ipc.ts —— specta 生成 + 薄封装（类型全自动，本文件不手写任何 DTO）
-export const ipc = { openProject, listDir, readFile, saveAll,
+export const ipc = { openProject, compileMath, getProject, listDir, readFile, saveAll,
+                     createDir, deletePath, renamePath, newFileSkeleton, getOutline,
                      compileNow, abortCompile, synctexForward, synctexInverse,
-                     getSettings, updateSettings, engineForm, libFormAvailable }  // 均为 Promise<T>
+                     getSettings, updateSettings, setWindowTheme, openLicenses }  // 共 19 个，均为 Promise<T>（newFileSkeleton 直接返回 string、不走 unwrap）
 
 // events.ts —— 订阅一次，分发到各 store（内部经 useXxxStore() 取实例）；返回取消函数
 export function subscribeEvents(): () => void
@@ -982,7 +988,7 @@ settings-changed: Settings
 | 27 | SyncTeX 自解析的两条已知偏差 | 见 [ADR-0013](../adr/0013-synctex-in-process-parser.md)：① beamer 类页面上前向坐标与 CLI 中位差 132 pt（样本行在 `.synctex` 里没有对应记录，两侧的节点选择规则不同；**往返指标不受影响**）；② `column` 恒 -1（格式里没有列号）。漂移风险（格式官方未承诺公开）由 `scripts/synctex-selfcheck.mjs` 当探测器。**另有第三条、独立登记**：反向在跨文件页/页尾命令行的归属缺陷（2026-11 验收），见 #29 |
 | 28 | 引擎的**资源**设置是全局的（无项目级覆盖） | 设置面收口为两项资源（`tectonic.bundle` / `cache_dir`；形态位已随 v3 删除），GUI 的 `EmbeddedRunner` **每趟编译读一次全局设置** ⇒ 改完即生效、不需重启。**故意不做项目级覆盖**：项目覆盖要「资源随 CompileRequest 下发」，而 `CompileRequest` 不带资源、`ProjectOverrides` 也从来没有 `tectonic` 段 ⇒ 放了就是「看着能覆盖、实际不生效」的假开关。要做是一次独立改动 |
 | 29 | SyncTeX **反向**定位在"页尾命令行 / 跨文件页"上不准确（**预存缺陷，2026-11 验收登记**） | **现象**：`synctex_inverse` 给出页尾命令行（`\include` / `\newpage`）的行号；跨文件页甚至指回根文件而不是子文件（第 4 页正文属 `sub/chapter.tex`，却报 `主文件.tex` 的 `\include` 行），同页 y 从 120 扫到 500 结果恒定、落不到正文行。**机理**：`core::synctex::parse` 的 `inverse_point` 只考虑**有宽高**（`has_extent`）的记录（`parse.rs:338`），正文行内层 glyph 记录（如 `h19,6`）没有 height/depth 被跳过，只剩外层**行盒**——其行号恰是页尾命令行；跨文件页再按 tag 回退到根文件。**不是引擎切换引入**：用 TeX Live `xelatex -synctex=1` 的产物复现同样现象；`LATTESET_SYNCTEX=cli`（系统 `synctex.exe` 1.5）在同一份数据上正确。**正向不受影响**（文件/行 → 页/坐标逐条一致）。**复现夹具**：`test_file/acc/fixtures/中文验收工程/`（Tectonic 数据）与 `test_file/acc/fixtures/对比工程/`（xelatex 数据）；原始输出 `test_file/acc/a3-inverse-p*.json`、`xelatex-run.log`（**工作区未提交**）。**判据**：① 第 4 页必须回 `sub/chapter.tex` 的正文行（不是根文件页尾行）；② 同一页 y∈[120,500] 应能落到不同正文行；③ 修完后 `synctex-report.mjs` 的往返指标不得变差。归属判定见 `test_file/acc/REPORT-acceptance.md` §2.3.3 |
-| 22 | 错误条目的**文件归属**会错一章（`parse_log` 文件栈）（**部分修复**，2026-11） | 原现场：错误写在 `ch_05.tex:164`，列表报 `./ch_04.tex:164`。机制：日志把"关闭上一个文件 + 打开下一个文件"写在**同一行**（`[64]) (./ch_05.tex`），旧实现只按行首 `)` 弹栈、不看同一行后面又打开的 `(` ⇒ `ch_05` 没入栈、`ch_04` 被弹出。**修法**（`log_parser/scan.rs`）：弹栈后**在行内剩余部分补 push** + 行尾未闭合的打开标记（`RE_OPEN_TAIL`，如 `L3 programming layer <…> (article.cls`）也入栈；放在分类链尾 ⇒ 不改变既有分支与消息聚合，**原有 insta 快照不变**。回归用例 `tectonic_log_layout_keeps_file_stack`（真实 Tectonic 日志）。**覆盖面（部分修复，不是全修）**：嵌套 `\include{章节/第一章}` 内报错、`.sty` 内报错的归属已正确；**仍漏**深层无扩展名的 `\input{子/更深}`（行内第二次 `(`、**无扩展名**、行尾）——会报成父文件 `main.tex`，其后父文件的报错也连带错位（review E3；残留判据 `scan.rs:25-28` / `:65-78` / `:92-95`）。补修要点：把"行中、无扩展名"的打开标记也纳入文件栈（未做） |
+| 22 | 错误条目的**文件归属**会错一章（`parse_log` 文件栈）（**已修**，2026-11；E3 残留 2026-12 复核确认已修） | 原现场：错误写在 `ch_05.tex:164`，列表报 `./ch_04.tex:164`。机制：日志把"关闭上一个文件 + 打开下一个文件"写在**同一行**（`[64]) (./ch_05.tex`），旧实现只按行首 `)` 弹栈、不看同一行后面又打开的 `(` ⇒ `ch_05` 没入栈、`ch_04` 被弹出。**修法**（`log_parser/scan.rs`）：弹栈后**在行内剩余部分补 push** + 行尾未闭合的打开标记（`RE_OPEN_TAIL`，如 `L3 programming layer <…> (article.cls`）也入栈；放在分类链尾 ⇒ 不改变既有分支与消息聚合，**原有 insta 快照不变**。回归用例 `tectonic_log_layout_keeps_file_stack`（真实 Tectonic 日志）。**覆盖面（E3 残留亦已修，2026-12 复核）**：嵌套 `\include{章节/第一章}` 内报错、`.sty` 内报错的归属已正确；深层无扩展名的 `\input{子/更深}`（行内第二次 `(`、无扩展名、行尾）已由 `scan.rs` 的 `file_markers`（字符级括号配对）/ `open_marker_name`（无扩展名自动补 `.tex`）/ `looks_like_nested_path` 处理，回归用例 `nested_input_without_extension_attributes_error_to_child` 与 `include_nested_open_close_on_same_line_keeps_parent_file`（review E3 两夹具）。⚠ 修法段提到的 `RE_OPEN_TAIL` 为旧符号名，现实现即上述三函数 |
 | 23 | 触发面收紧到"引擎真正读了什么"（**未接线**，roadmap ㉝） | 实测（[G1 研究](../archive/research/g1-read-interception-feasibility.md) §5.1）：改**被引用**的 `.bib` → 所有 tmp 产物 mtime 不变（该触发不触发，roadmap ㉜）；改**未被引用**的 `.tex` → 白编译一次（`main.aux` 被重写，roadmap ㉝）。⚠ 原判据 `.fls` / `.fdb_latexmk` **是 latexmk 的产物**，ADR-0015 之后两者都不再生成 ⇒ 这条判据**失效**（`scripts/fls-report.mjs` 同）；㉝ 要重做需另找通道（**未定方案**） |
 | 24 | 字节级 I/O 拦截（上游 G1 原义）**不做** | 三条现成通道都只到文件级；字节偏移需改引擎 / 文件系统驱动 / API hook（与 ADR-0003 不签名分发冲突），且**没有消费方**——上游唯一用途 seen 水位要"引擎进程活着且状态可回退"（G4 fork，Windows 无 `fork()`）。见 [G1 研究](../archive/research/g1-read-interception-feasibility.md) §4 |
 | 25 | Quick 路径的引擎闸门（**历史，已随引擎删除**） | latexmk 时代：Quick 无条件给引擎加 `-no-pdf`、收尾无条件调 `xdvipdfmx`，只有 XeTeX 成立（pdflatex 报 `unrecognized option '-no-pdf'`；lualatex 静默忽略且中文不产 DVI/XDV）⇒ 曾误报失败、甚至用旧 `.xdv` 覆盖新 PDF。当时修法是 `Engine::writes_xdv()` 闸门 + 页哈希缓存按引擎分文件。**ADR-0015 之后这三个引擎与 `xdvipdfmx` 全部删除**；内嵌形态恒有 XDV ⇒ 等价约束只剩"`page_hashes` 空表 = 无法判定（XDV 缺失/损坏）⇒ 全量刷新"，见 §2.7。历史数据见 [现代引擎实测](../archive/research/modern-engines-zh.md) §3.1 |
