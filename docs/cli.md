@@ -32,7 +32,7 @@ latteset-cli help                                     # 内建用法（与下表
 | CLI 子命令 | 参数 | 说明 |
 |---|---|---|
 | `open` | — | 打开项目 → 根文件 / 候选 / 生效设置 |
-| `compile` | `[--quick]` | **编译并等待结果**：`{status, failure, errors, pdf_path, elapsed_ms, engine, kind, upgraded_from_quick}`。`engine` **恒为 `"tectonic"`**（来源记录、不可选：ADR-0015 之后没有引擎设置，字段保留只为不破既有 JSON 契约）；`kind` = 实际强度（`full` 收敛 / `quick` 草稿），**不虚报**：`--quick` 只是"编辑触发"强度，内嵌引擎预算内收敛会如实报 `full` 并置 `upgraded_from_quick=true` |
+| `compile` | `[--quick]` | **编译并等待结果**：`{status, failure, errors, pdf_path, elapsed_ms, engine, root_file, kind, upgraded_from_quick}`。`engine` **恒为 `"tectonic"`**（来源记录、不可选：ADR-0015 之后没有引擎设置，字段保留只为不破既有 JSON 契约）；`kind` = 实际强度（`full` 收敛 / `quick` 草稿），**不虚报**：`--quick` 只是"编辑触发"强度，内嵌引擎预算内收敛会如实报 `full` 并置 `upgraded_from_quick=true` |
 | `status` | — | 本会话最近一次编译状态 |
 | `errors` | — | 最近一次编译的结构化错误（含「原因 + 怎么改」诊断） |
 | `outline` | — | 文档大纲（章/节 → `文件:行号`） |
@@ -42,7 +42,7 @@ latteset-cli help                                     # 内建用法（与下表
 | `math` | `<公式\|->` | 用项目导言区编译**这一个公式**（片段文档）并给单页预览产物 |
 | `forward` | `<文件> <行> [--column N]` | 源码 → PDF 页码/坐标 |
 | `inverse` | `<页> [--x N] [--y N]` | PDF → 源码（命中生成内容时就近回落 + `note` 说明） |
-| `settings` | — | 生效设置（`schema_version` / `compile`{`mode`,`debounce_ms`,`timeout_secs`} / `tectonic`{`bundle`,`cache_dir`} / `ui` / `notices` / `root_file`）；**没有 `engine` 字段**，`schema_version` = **3**（v3：形态收成内嵌唯一，`tectonic.lib_form` 已删除、不再落盘） |
+| `settings` | — | 生效设置（`schema_version` / `compile`{`mode`,`debounce_ms`,`timeout_secs`,`new_file_wizard`} / `tectonic`{`bundle`,`cache_dir`} / `ui` / `notices` / `root_file`）；**没有 `engine` 字段**，`schema_version` = **3**（v3：形态收成内嵌唯一，`tectonic.lib_form` 已删除、不再落盘）；`new_file_wizard` = 新建第一个 `.tex` 时是否弹新手向导（默认开，roadmap ㊺） |
 
 **退出码**：`0` 成功（`compile` 仅当 `status == "success"`）；`1` 编译未通过；`2` 用法/路径类错误；`3` 内部错误。JSON 里同时有 `{ok, error:{code,message}}`，两种判断方式都可用——所以 `compile` 的 `1` 是「文档没编过」，**不是**命令本身出错。
 
@@ -81,7 +81,7 @@ DSH 的 MCP server 由 profile 的 patch 层声明（本地文件、不入库：
 
 - **`command` 用可执行文件绝对路径**：MCP SDK 以 `shell: false` spawn，`.cmd` 壳（npm 风格）在 Windows 起不来；Rust 二进制直接可用，不需要 node。
 - **`args` 留空 = 不预打开项目**：每次工具调用带 `project=<目录>`（相对路径按 `cwd` 解析），或先调 `project_open`。留空是刻意的——避免「当前项目」隐式粘在某个夹具上；`--project` 若要用也只影响"未显式传参"的调用。
-- **`cwd` 决定相对路径基准**：设成项目仓库根，工具调用里就能写 `test_file/projects/multifile` 这类相对路径。
+- **`cwd` 决定相对路径基准**：设成项目仓库根，工具调用里就能写 `test_file/projects/multifile` 这类相对路径（示例夹具被 gitignore、不入库，需先在本机创建，约定见 [troubleshooting.md](./troubleshooting.md)）。
 
 ## 已知限制
 

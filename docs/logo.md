@@ -34,7 +34,7 @@ Logo 是一只**刚冲好、还冒着热气的拿铁杯**：
 
 | 文件 | 用途 |
 |---|---|
-| `public/logo.svg` | **mark**（100×100 viewBox，三色，透明底），任意浅/深底色、工具栏、页眉 |
+| `public/logo.svg` | **mark**（100×100 viewBox，双色——Blueberry 杯身 + Coral 蒸汽，透明底），任意浅/深底色、工具栏、页眉 |
 | `public/logo-full.svg` | 全称标志：mark + 字标 "Latteset"（横向 lockup） |
 | `public/app-icon.svg` | 应用图标瓦片（圆角方块 + mark，1024×1024） |
 | `public/logo-mono.svg` | 单色版（`currentColor`），用于单色限制场景（托盘图标、水印） |
@@ -52,6 +52,6 @@ Logo 是一只**刚冲好、还冒着热气的拿铁杯**：
 - **留白**：mark 四周至少留出杯碟高度（`8/100`）的净空，勿贴边切割。
 - **最小尺寸**：mark ≥ 16px（再小蒸汽粒并入杯身）；lockup ≥ 96px 高。
 - **不变量**：不拉伸变形、不加阴影/描边、不换色（单色场景用 `logo-mono.svg`）、不旋转。
-- **深色背景**：mark 三色版可直接使用（Coral 与 Blueberry 在 Ink 上都成立）；纯色场景用 `app-icon.svg` 瓦片。
+- **深色背景**：mark 双色版可直接使用（Coral 与 Blueberry 在 Ink 上都成立）；纯色场景用 `app-icon.svg` 瓦片。
 - **改版**：改 `public/logo.svg` 后需同步 `logo-full.svg`、`app-icon.svg`、`logo-mono.svg`，再依次
   `tauri icon` 与 `node scripts/export-logo.mjs`。

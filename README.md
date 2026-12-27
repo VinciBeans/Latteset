@@ -42,7 +42,7 @@ npm install && npm run tauri dev   # 开发构建；发布打包用 npm run taur
 
 ## 快速开始
 
-1. 启动应用，点「打开项目」，选择一个含 `.tex` 的文件夹（仓库内示例：`test_file/projects/multifile/`，多文件 + 跨文件引用结构）。
+1. 启动应用，点「打开项目」，选择一个含 `.tex` 的文件夹（多文件 + 跨文件引用结构更贴近真实使用；`test_file/projects/multifile/` 这类示例夹具被 gitignore、不入库，需先在本机创建，约定见 [docs/troubleshooting.md](./docs/troubleshooting.md)）。
 2. 编辑 `main.tex` → 自动编译 → 右侧 PDF 实时更新（首次自动「适应宽度」）。
 3. `Ctrl+点击` 源码 → PDF 对应位置高亮；点击 PDF → 跳回源码。
 4. 点「编译」手动编译；「⚙ 设置」调整编译模式、超时、宏包集来源与缓存目录（引擎固定为内嵌 Tectonic，没有形态选项）。
@@ -52,7 +52,7 @@ npm install && npm run tauri dev   # 开发构建；发布打包用 npm run taur
 - **双模式触发**：**连续编译**（默认，输入停顿约 500ms 即编译，无需保存）+ **保存时编译**，随时切换；另有手动「编译」按钮。
 - **编辑期快速出图**：编辑触发的计算同样走引擎重跑循环，**预算内**收敛就按实际结果报完整档（不亮「引用待更新」）；超出预算才停在草稿态，停手 2s 自动补一次完整收敛把目录/引用页码追上。⚠ 旧的"比完整 latexmk 快约 40%"是 latexmk 时代的读数，那条驱动已删除，**不是** Tectonic 的收益。
 - **编译中就有反馈**：状态栏显示「已排版 N 页」——内嵌引擎在**每趟排版收尾**从捕获的 XDV 数完整页，不是子进程 stdout 的 `[N]`；失败后在问题面板给出结构化条目（含诊断；`Overfull` 这类警告留到最终清单）。⚠「错误在编译结束前就出现」的真实提前量未重测。
-- **调度与失败语义**：合并队列（待编译只保留最新一条）、超时自动终止（默认 120s、上限 1800s）、手动终止；超时与内容错误都**不自动重试**，超时进问题面板给证据化诊断 + 一键「提高到 Ns 并重试」。取消/超时是**协作式**的（内嵌引擎没有进程可强杀，引擎在下一个 I/O 回调处中止）。
+- **调度与失败语义**：合并队列（待编译只保留最新一条）、超时自动终止（默认 120s、上限 1800s）、手动终止；超时与内容错误都**不自动重试**，超时进问题面板给证据化诊断 + 一键「提高到 N 秒并重试」。取消/超时是**协作式**的（内嵌引擎没有进程可强杀，引擎在下一个 I/O 回调处中止）。
 - **问题面板**：解析 `.log`，把原始报错翻译成「原因 + 怎么改」（匹配不到就退回原文 + 行号）；同源去重/截断（错误雪崩不刷屏），点击跳转源码行。
 
 > 说明：驱动层与其它引擎已按 [ADR-0015](./docs/adr/0015-tectonic-only-embedded-engine.md) 删除；历史上 latexmk 的「增量」是对整份文档重跑一遍 xelatex 单遍（不跳过未改动文件）——那条结论保留在 [ADR-0005](./docs/adr/0005-latexmk-first-incremental-next.md)。Tectonic 的收敛由引擎自己完成。外部工具：**内嵌形态不会调用外部 biber**（biber 不随产品分发；需要参考文献时用 `backend=bibtex` 走内建 BibtexEngine，或先在本机自行处理），**makeindex / glossaries 不会自动跑**（索引/术语表为空）；三类都会在检出时给状态栏提示与替代做法，不会静默失败。
@@ -75,7 +75,7 @@ npm install && npm run tauri dev   # 开发构建；发布打包用 npm run taur
 GUI 之外，同一套核心也能被脚本与 AI Agent 直接驱动：`crates/latteset-server` 提供 `latteset-cli`（一条命令一个 JSON）与 `latteset-mcp`（MCP over stdio），可完成打开项目、编译并拿到结构化错误与诊断、读写文件、大纲、SyncTeX 双向定位。
 
 ```bash
-npm run lib:cli                           # 唯一入口（vcpkg 前置 + 环境）；产物在工作区 target/release
+npm run lib:cli                           # 唯一入口（vcpkg 前置 + 环境）；产物在 src-tauri/target/release
 latteset-cli --project <项目目录> compile # 默认完整 Tectonic 收敛；--quick 为编辑触发强度（预算内收敛仍如实报 full）。退出码 0=编译通过，1=编译未通过
 latteset-mcp --project <项目目录>         # 供 harness / Agent 拉起（stdio）
 ```
