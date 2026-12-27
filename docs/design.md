@@ -450,7 +450,7 @@ Cargo workspace **五 crate**：[ADR-0006](./adr/0006-workspace-split-core-and-t
 ### 4.3 前端侧：模块划分
 
 - **services**：`ipc.ts`（specta 生成的类型化 invoke 封装）、`events.ts`（事件订阅 → store 分发）
-- **stores（Pinia ×7）**：projectStore（项目/根文件/文件树）｜editorStore（打开文件、脏标志、活动标签）｜compileStore（编译相位/队列/问题数据）｜previewStore（PDF 文档、滚动位置、SyncTeX 高亮）｜outlineStore（源码结构树）｜settingsStore｜noticesStore（编译期运行时提示，仅用户点击清除）
+- **stores（Pinia ×7）**：projectStore（项目/根文件/文件树）｜editorStore（打开文件、脏标志、活动标签）｜compileStore（编译相位/队列/问题数据）｜previewStore（PDF 文档、滚动位置、SyncTeX 高亮）｜outlineStore（源码结构树）｜settingsStore｜noticesStore（编译期运行时提示：非持久、不落盘；点击展开全文不销毁（C-02）；`clear()` 为已知死代码）
 - **组件**：EditorPane（Monaco 封装）、PreviewPane（pdf.js 封装）、FileTree、TabBar、OutlinePane（大纲）、ErrorList、StatusBar、布局壳、**自研 splitter**（不引入 vue-code-layout，多面板布局后置）
 - **composables**：useAutoSave（防抖保存）、useSyncTex、useTheme、useIdleConvergence
 
