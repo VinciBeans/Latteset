@@ -1060,63 +1060,15 @@ fn run_engines(
         (|| -> Result<(), String> {
             // ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
             //    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
+            //    （run_engines 原子拆分④：分支体逐字外提到 [`run_format_pass`]，语义不变。）
             if !format_cached {
-                let mut init = TexEngine::default();
-                // 上游同款三件套：halt_on_error（否则 Errors 只会体现在返回值里、日志被刷掉）、
-                // initex_mode、以及显式 build_date（D-2：默认 `UNIX_EPOCH` 会把 `\today` 印成 1970）。
-                init.halt_on_error_mode(true);
-                init.initex_mode(true);
-                init.build_date(SystemTime::now());
-                // 主输入由 format 趟开关顶替（见上）；format 名传占位串；dumped 文件名由引擎按
-                // input_file_name 取名（实测 `texput.fmt`）⇒ 收集按 `*.fmt` 后缀，不按名字。
-                let outcome = init
-                    .process(&mut launcher, crate::io::FORMAT_DUMP_PLACEHOLDER, "texput")
-                    .map_err(|e| {
-                        format!(
-                            "首次编译初始化失败（生成排版格式缓存）：{e:#}。请重试；\
-                             若持续失败，检查「设置 → 引擎」的缓存目录是否可写"
-                        )
-                    })?;
-                // 上游 `driver.rs:1807-1819`：`Ok(Errors)` 也算失败 —— 先前忽略 `TexOutcome`
-                // 会把"initex 没产出 format"当成功，接着排版趟必然报一堆 Undefined control sequence。
-                if matches!(outcome, TexOutcome::Errors) {
-                    let tail = log_tail(&log_ring);
-                    return Err(format!(
-                        "首次编译初始化失败：生成排版格式缓存时 LaTeX 报错{tail}。\
-                         多为宏包集缺文件：请按错误列表处理，或在「设置 → 引擎 → 宏包集来源」\
-                         切换到「在线完整宏包集」后重试"
-                    ));
-                }
-                // 排版趟要换回用户文档作为主输入。
-                format_pass.store(false, Ordering::Relaxed);
-                // 收 dump 并落产品缓存（上游 `driver.rs:1825-1838`：遍历内存层里所有 `*.fmt`）。
-                let dumped = take_dumped_format(&shared);
-                let Some((dump_name, bytes)) = dumped else {
-                    return Err(
-                        "排版格式缓存没有产出（引擎未生成 .fmt）⇒ 已停止编译：继续只会报一串 \
-                         Undefined control sequence"
-                            .to_owned(),
-                    );
-                };
-                let target = format_target.as_ref().ok_or_else(|| {
-                    "需要生成排版格式缓存，但缓存目录不可用（未注入缓存目录或读取宏包集摘要失败）\
-                     ⇒ 不会把格式文件写进项目目录——请检查「设置 → 引擎」的缓存目录"
-                        .to_owned()
-                })?;
-                if let Some(parent) = target.parent() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        return Err(format!("创建排版格式缓存目录失败（{}）：{e}", parent.display()));
-                    }
-                }
-                if let Err(e) = std::fs::write(target, &bytes) {
-                    return Err(format!("写排版格式缓存失败（{}）：{e}", target.display()));
-                }
-                info!(
-                    dump = %dump_name,
-                    bytes = bytes.len(),
-                    path = %target.display(),
-                    "format 已生成并落产品缓存（V-02：文件名带 bundle digest）"
-                );
+                run_format_pass(
+                    &mut launcher,
+                    &shared,
+                    &log_ring,
+                    &format_pass,
+                    format_target.as_deref(),
+                )?;
             }
             phase_ms.0 = t_start.elapsed().as_millis();
 
@@ -1500,6 +1452,75 @@ fn write_pdf_atomic(pdf: &[u8], pdf_dst: &Path) -> Result<(), String> {
             pdf_dst.display()
         ));
     }
+    Ok(())
+}
+
+/// ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
+///    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
+/// （run_engines 原子拆分④：从 format 分支逐字抽出，语义不变。）
+fn run_format_pass(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    shared: &SharedCapture,
+    log_ring: &Arc<Mutex<Vec<String>>>,
+    format_pass: &AtomicBool,
+    format_target: Option<&Path>,
+) -> Result<(), String> {
+    let mut init = TexEngine::default();
+    // 上游同款三件套：halt_on_error（否则 Errors 只会体现在返回值里、日志被刷掉）、
+    // initex_mode、以及显式 build_date（D-2：默认 `UNIX_EPOCH` 会把 `\today` 印成 1970）。
+    init.halt_on_error_mode(true);
+    init.initex_mode(true);
+    init.build_date(SystemTime::now());
+    // 主输入由 format 趟开关顶替（见上）；format 名传占位串；dumped 文件名由引擎按
+    // input_file_name 取名（实测 `texput.fmt`）⇒ 收集按 `*.fmt` 后缀，不按名字。
+    let outcome = init
+        .process(launcher, crate::io::FORMAT_DUMP_PLACEHOLDER, "texput")
+        .map_err(|e| {
+            format!(
+                "首次编译初始化失败（生成排版格式缓存）：{e:#}。请重试；\
+                 若持续失败，检查「设置 → 引擎」的缓存目录是否可写"
+            )
+        })?;
+    // 上游 `driver.rs:1807-1819`：`Ok(Errors)` 也算失败 —— 先前忽略 `TexOutcome`
+    // 会把"initex 没产出 format"当成功，接着排版趟必然报一堆 Undefined control sequence。
+    if matches!(outcome, TexOutcome::Errors) {
+        let tail = log_tail(log_ring);
+        return Err(format!(
+            "首次编译初始化失败：生成排版格式缓存时 LaTeX 报错{tail}。\
+             多为宏包集缺文件：请按错误列表处理，或在「设置 → 引擎 → 宏包集来源」\
+             切换到「在线完整宏包集」后重试"
+        ));
+    }
+    // 排版趟要换回用户文档作为主输入。
+    format_pass.store(false, Ordering::Relaxed);
+    // 收 dump 并落产品缓存（上游 `driver.rs:1825-1838`：遍历内存层里所有 `*.fmt`）。
+    let dumped = take_dumped_format(shared);
+    let Some((dump_name, bytes)) = dumped else {
+        return Err(
+            "排版格式缓存没有产出（引擎未生成 .fmt）⇒ 已停止编译：继续只会报一串 \
+             Undefined control sequence"
+                .to_owned(),
+        );
+    };
+    let target = format_target.ok_or_else(|| {
+        "需要生成排版格式缓存，但缓存目录不可用（未注入缓存目录或读取宏包集摘要失败）\
+         ⇒ 不会把格式文件写进项目目录——请检查「设置 → 引擎」的缓存目录"
+            .to_owned()
+    })?;
+    if let Some(parent) = target.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return Err(format!("创建排版格式缓存目录失败（{}）：{e}", parent.display()));
+        }
+    }
+    if let Err(e) = std::fs::write(target, &bytes) {
+        return Err(format!("写排版格式缓存失败（{}）：{e}", target.display()));
+    }
+    info!(
+        dump = %dump_name,
+        bytes = bytes.len(),
+        path = %target.display(),
+        "format 已生成并落产品缓存（V-02：文件名带 bundle digest）"
+    );
     Ok(())
 }
 
