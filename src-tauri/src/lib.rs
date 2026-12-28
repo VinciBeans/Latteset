@@ -55,16 +55,7 @@ pub fn run() {
             builder.mount_events(app);
 
             // 日志：tracing（结构化）+ plugin-log 仅作通道（skip_logger）
-            #[cfg(debug_assertions)]
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::DEBUG)
-                .with_target(false)
-                .init();
-            #[cfg(not(debug_assertions))]
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::INFO)
-                .with_target(false)
-                .init();
+            init_tracing();
 
             // ---- 基础设施装配（ADR-0010：具体实现在 latteset-infra，本层只注入 trait 位）----
             let fs: Arc<dyn latteset_core::project::FileSystem> = Arc::new(TokioFs);
@@ -290,6 +281,21 @@ pub fn run() {
                 );
             }
         });
+}
+
+/// 日志初始化：tracing 结构化日志（debug=DEBUG / release=INFO）；plugin-log 仅作通道（skip_logger）。
+/// src-tauri `run` 原子拆分①：自 setup 闭包逐字外提（零依赖）。
+fn init_tracing() {
+    #[cfg(debug_assertions)]
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_target(false)
+        .init();
+    #[cfg(not(debug_assertions))]
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_target(false)
+        .init();
 }
 
 /// specta builder：命令 + 事件（modules.md §4 契约的单一事实来源）。
