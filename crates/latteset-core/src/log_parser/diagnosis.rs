@@ -392,7 +392,9 @@ fn unsupported_tool_diagnosis(text: &str) -> Option<Diagnosis> {
          ⇒ 引用/参考文献很可能是未解析的"
             .to_string()
     } else {
-        format!("该文档的构建步骤需要外部工具 {tool}：Latteset 内嵌引擎不会自动运行它，只跳过那一步")
+        format!(
+            "该文档的构建步骤需要外部工具 {tool}：Latteset 内嵌引擎不会自动运行它，只跳过那一步"
+        )
     };
     Some(d(
         DiagnosisKind::UnsupportedTool,
