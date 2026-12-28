@@ -330,3 +330,25 @@ jobs:
       - name: Rust tests (all crates, embedded engine)
         shell: pwsh
         run: ./scripts/with-tectonic-lib.ps1 -Mode test
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # 汇总门禁（唯一「必过」检查）：needs 全部分档作业；if: always() 保证上游被 skip 或
+  # fail 时它仍运行并产出 check run。success/skipped 放行，failure/cancelled 拦截合并。
+  # ⚠ 本 job 的 name（"CI gate"）即 ruleset required_status_checks 的 context，改名需同步。
+  ci-gate:
+    name: CI gate
+    runs-on: ubuntu-latest
+    needs: [changes, check, build-windows, build-windows-tests]
+    if: always()
+    steps:
+      - name: Aggregate upstream results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          echo "上游作业结论：$(printf '%s' "$NEEDS_JSON" | jq -c 'map_values(.result)')"
+          if printf '%s' "$NEEDS_JSON" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' >/dev/null; then
+            echo "无 failure/cancelled，放行合并"
+          else
+            echo "::error::存在失败或被取消的上游作业，合并被拦截"
+            exit 1
+          fi
