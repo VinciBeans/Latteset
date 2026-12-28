@@ -380,3 +380,50 @@ fn compile_tool_returns_errors_and_then_success() {
     let errors = c.call_tool("compile_get_errors", json!({}));
     assert_eq!(errors["structuredContent"]["errors"].as_array().unwrap().len(), 0);
 }
+
+/// ②负向 bundle（不静默换源，ADR-0016 决策 2）：settings 配一个**不存在**的本地 bundle，
+/// MCP `compile` 必须显式报 `io_error`（可行动文案），绝不静默成功、绝不静默改在线。
+/// io_error 是 `CompileOutcome` → `Ok(report)`，故工具面 `isError=false`、结果在 `structuredContent`。
+/// 开 bundle 即失败——不需要真 bundle / 引擎 / 网络，故**不标 `#[ignore]`、可进 CI**。
+#[test]
+fn compile_tool_with_missing_bundle_reports_io_error() {
+    let f = Fixture::new("compile-bad-bundle");
+    // 不存在的本地 bundle：file:/// 指向夹具目录下不存在的子目录（跨平台、与 CWD 无关）。
+    let bad = format!(
+        "file:///{}",
+        f.dir.join("no-such-bundle").to_string_lossy().replace('\\', "/")
+    );
+    let cache = f.dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let settings = json!({
+        "schema_version": 3,
+        "compile": { "mode": "continuous", "debounce_ms": 500, "timeout_secs": 120, "new_file_wizard": true },
+        "tectonic": { "bundle": bad, "cache_dir": cache.to_string_lossy() },
+        "ui": { "theme": "light" },
+        "notices": [],
+        "root_file": null
+    });
+    std::fs::write(f.config().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap())
+        .unwrap();
+
+    let mut c = Client::start(f.project(), &f.config());
+    handshake(&mut c);
+    let resp = c.call_tool("compile", json!({}));
+    assert_eq!(
+        resp["isError"], false,
+        "io_error 是编译结果数据（非工具执行错误）：{resp}"
+    );
+    let report = &resp["structuredContent"];
+    assert_eq!(
+        report["status"], "io_error",
+        "无效 bundle 应报 io_error（不静默成功/换源）：{report}"
+    );
+    let errors = report["errors"].as_array().expect("errors 应为数组");
+    assert!(!errors.is_empty(), "io_error 应带错误条目：{report}");
+    let msg = errors[0]["message"].as_str().expect("io_error 应带 message");
+    assert!(
+        msg.contains("宏包集") || msg.contains("bundle") || msg.contains("路径") || msg.contains("Bundle"),
+        "错误应可行动（提及宏包集/bundle/路径）：{msg}"
+    );
+    assert!(report["pdf_path"].is_null(), "失败不应有 pdf_path");
+}
