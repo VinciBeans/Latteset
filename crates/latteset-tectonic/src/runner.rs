@@ -976,20 +976,13 @@ fn run_engines(
     // 只用于测量归因，不参与任何判定（语义不变）。
     let prep_started = Instant::now();
 
-    // ② bundle：`detect_bundle(source, only_cached, Some(产品缓存目录))`（§3.4 第 2 步）。
-    let mut bundle = match open_bundle(&bundle_source, only_cached, cache_dir.clone()) {
-        Ok(b) => b,
-        Err(msg) => return CompileOutcome::IoError { message: msg },
-    };
-    // ②b **bundle digest**（V-02）：format 缓存的键。取不到就显式失败 —— 不做裸名回退，
-    //    否则"换 bundle"会复用旧 format（正确性风险）。
-    let digest = match bundle.as_mut() {
-        Some(b) => match bundle_digest(&mut **b) {
-            Ok(d) => Some(d),
+    // ② bundle 打开 + ②b **bundle digest**（run_engines 原子拆分⑪：逐字外提到
+    // [`open_bundle_with_digest`]；早退改 `?`，由这里统一转成 IoError）。
+    let (mut bundle, digest) =
+        match open_bundle_with_digest(&bundle_source, only_cached, cache_dir.clone()) {
+            Ok(v) => v,
             Err(msg) => return CompileOutcome::IoError { message: msg },
-        },
-        None => None,
-    };
+        };
     // T14 基线打点：prep 到此结束（bundle 打开 + digest + 主文件读）。
     let prep_ms = (root_read_ns + prep_started.elapsed().as_nanos()) as f64 / 1e6;
     // 全部落点路径在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前先算好
@@ -1112,6 +1105,25 @@ fn run_engines(
         ),
         Err(msg) => finalize_failure(msg, &log_text, &requests, &project_root_for_hints, &log_ring),
     }
+}
+
+/// ② bundle 打开（§3.4 第 2 步）+ ②b **bundle digest**（V-02）。
+/// （run_engines 原子拆分⑪：从 run_engines 逐字外提，语义不变；两处早退改 `?`，
+///   由调用侧统一转成 `CompileOutcome::IoError`。）
+fn open_bundle_with_digest(
+    bundle_source: &BundleSource,
+    only_cached: bool,
+    cache_dir: Option<PathBuf>,
+) -> Result<(Option<Box<dyn Bundle>>, Option<String>), String> {
+    // ② bundle：`detect_bundle(source, only_cached, Some(产品缓存目录))`（§3.4 第 2 步）。
+    let mut bundle = open_bundle(bundle_source, only_cached, cache_dir)?;
+    // ②b **bundle digest**（V-02）：format 缓存的键。取不到就显式失败 —— 不做裸名回退，
+    //    否则"换 bundle"会复用旧 format（正确性风险）。
+    let digest = match bundle.as_mut() {
+        Some(b) => Some(bundle_digest(&mut **b)?),
+        None => None,
+    };
+    Ok((bundle, digest))
 }
 
 /// run_engines 原子拆分⑨：在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前，
