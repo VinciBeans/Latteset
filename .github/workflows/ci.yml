@@ -114,6 +114,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: latenseset-v2
 
       - name: Install frontend dependencies
         run: npm ci
@@ -156,6 +158,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # 依赖图只剩一份（内嵌唯一），不再需要原库形态档的 `key: tectonic-lib`。
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: latenseset-v2
 
       - name: Install frontend dependencies
         run: npm ci
@@ -316,6 +320,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: latenseset-v2
 
       # vcpkg C 链前置：与 build-windows 共用同一 composite action（单一落点）。
       - uses: ./.github/actions/setup-vcpkg-tectonic
