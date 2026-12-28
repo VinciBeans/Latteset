@@ -971,7 +971,7 @@ fn run_engines(
 
     // ② bundle 打开 + ②b **bundle digest**（run_engines 原子拆分⑪：逐字外提到
     // [`open_bundle_with_digest`]；早退改 `?`，由这里统一转成 IoError）。
-    let (mut bundle, digest) =
+    let (bundle, digest) =
         match open_bundle_with_digest(&bundle_source, only_cached, cache_dir.clone()) {
             Ok(v) => v,
             Err(msg) => return CompileOutcome::IoError { message: msg },
