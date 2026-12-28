@@ -1370,20 +1370,9 @@ fn run_engines(
                         ),
                     };
                 }
-                // V-05：**原子替换**（写 `{stem}.pdf.tmp` → `rename` 覆盖），失败时旧 PDF 保持完整；
-                // 与原 infra 子进程 runner（已删除）同口径。
-                let pdf_tmp = pdf_dst.with_extension("pdf.tmp");
-                if let Err(e) =
-                    std::fs::write(&pdf_tmp, pdf).and_then(|()| std::fs::rename(&pdf_tmp, &pdf_dst))
-                {
-                    // V-05：失败时清理临时文件，**旧 PDF 不被截断**（与子进程档同口径）。
-                    let _ = std::fs::remove_file(&pdf_tmp);
-                    return CompileOutcome::IoError {
-                        message: format!(
-                            "PDF 无法写入项目根（{}）：{e}（旧 PDF 未被破坏）",
-                            pdf_dst.display()
-                        ),
-                    };
+                // V-05：原子替换（见 [`write_pdf_atomic`]）；失败时旧 PDF 保持完整。
+                if let Err(message) = write_pdf_atomic(pdf, &pdf_dst) {
+                    return CompileOutcome::IoError { message };
                 }
             }
             // 页哈希缓存（A 的判据，下一轮用）：失败只记 debug —— 它只是优化判据，
@@ -1495,6 +1484,23 @@ fn finalize_failure(
             ),
         }
     }
+}
+
+/// V-05：**原子替换**（写 `{stem}.pdf.tmp` → `rename` 覆盖），失败时旧 PDF 保持完整；
+/// 与原 infra 子进程 runner（已删除）同口径：失败时清理临时文件，**旧 PDF 不被截断**。
+/// （run_engines 原子拆分③：从成功收尾逐字抽出，语义不变。）
+fn write_pdf_atomic(pdf: &[u8], pdf_dst: &Path) -> Result<(), String> {
+    let pdf_tmp = pdf_dst.with_extension("pdf.tmp");
+    if let Err(e) =
+        std::fs::write(&pdf_tmp, pdf).and_then(|()| std::fs::rename(&pdf_tmp, &pdf_dst))
+    {
+        let _ = std::fs::remove_file(&pdf_tmp);
+        return Err(format!(
+            "PDF 无法写入项目根（{}）：{e}（旧 PDF 未被破坏）",
+            pdf_dst.display()
+        ));
+    }
+    Ok(())
 }
 
 #[async_trait]
