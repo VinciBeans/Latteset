@@ -992,34 +992,17 @@ fn run_engines(
     };
     // T14 基线打点：prep 到此结束（bundle 打开 + digest + 主文件读）。
     let prep_ms = (root_read_ns + prep_started.elapsed().as_nanos()) as f64 / 1e6;
-    // format 缓存落点先算好（在生产 `io` 之前，`cache_dir`/`digest` 还没被 move 走）：format 趟
-    // 收 dump 时要用它，与 `io.format_path` 走**同一个**函数，避免两处各拼一次名字。
-    //
-    // ⚠ 目录口径：`<缓存根>/formats/`（与 `bundles/` 并列）——这正是上游 `FormatCache` 的布局，
-    // 也解释器侧 `input_open_format` 的查找位置。先前这里用了缓存根，dump 会落到 `<缓存根>/`
-    // 而排版趟去 `<缓存根>/formats/` 找 ⇒ 报 `cannot open the format file "latex"`。
-    //
-    // **算不出不算错**：`io.format_present()` 会因此判"未命中"，真正要生成 format 时（format 趟）
-    // 才在下面显式报错——文案里说清是缺缓存目录还是缺 bundle digest（`BundleSource::None` 就是
-    // 没 digest 的那种，此时本就建不出 LaTeX format）。
-    let format_cache_dir = cache_dir.map(|d| d.join("formats"));
-    let format_target = crate::io::format_cache_path(
-        format_cache_dir.as_deref(),
-        digest.as_deref(),
-        crate::FORMAT_NAME,
-    )
-    .ok();
-    // 页哈希缓存落点（A 的判据）：**必须先算** —— `tmp_dir` 紧接着就被 `TectonicIo` 拿走了。
-    // 缓存文件名带引擎段（`ENGINE_ID`，已知债 #25）；口径定义在 core，与子进程档共用。
-    let pages_cache = latteset_core::xdv::pages_cache_path(&tmp_dir, &stem);
-    // PDF 产物身份记录（D-L4b：Full 也复用时的"磁盘 PDF 未被手改"证据）：同样必须在 `tmp_dir`
-    // 被 `TectonicIo` 拿走之前算好。
-    let pdf_id_cache = pdf_identity_cache_path(&tmp_dir, &stem);
-    // bib 判据缓存落点与 `.bib` 的解析根（同上：`project_root`/`tmp_dir` 紧接着被 `TectonicIo` 拿走）。
-    let bib_sig = bib_signature_path(&tmp_dir, &stem);
-    let bib_root = project_root.clone();
-    // ㊷ 同步数据补丁的落点（同上：`tmp_dir` 紧接着被 `TectonicIo` 拿走）：见 `crate::synctex`。
-    let mirror_dir = tmp_dir.clone();
+    // 全部落点路径在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前先算好
+    // （run_engines 原子拆分⑨：逐字外提到 [`compute_engine_paths`]，语义不变）。
+    let EnginePaths {
+        format_cache_dir,
+        format_target,
+        pages_cache,
+        pdf_id_cache,
+        bib_sig,
+        bib_root,
+        mirror_dir,
+    } = compute_engine_paths(cache_dir, &digest, &tmp_dir, &stem, &project_root);
     let mut io = TectonicIo::new(
         project_root,
         Some(tmp_dir),
@@ -1178,6 +1161,65 @@ fn run_engines(
             converged,
         ),
         Err(msg) => finalize_failure(msg, &log_text, &requests, &project_root_for_hints, &log_ring),
+    }
+}
+
+/// run_engines 原子拆分⑨：在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前，
+/// 先把全部落点路径算好（format 缓存 / 页哈希缓存 / PDF 身份 / bib 判据 / 同步镜像）。
+/// 语义与逐字外提前完全一致；`cache_dir` 按值传入（原本就被 `.map` 消费），其余按借传入。
+struct EnginePaths {
+    format_cache_dir: Option<PathBuf>,
+    format_target: Option<PathBuf>,
+    pages_cache: PathBuf,
+    pdf_id_cache: PathBuf,
+    bib_sig: PathBuf,
+    bib_root: PathBuf,
+    mirror_dir: PathBuf,
+}
+
+fn compute_engine_paths(
+    cache_dir: Option<PathBuf>,
+    digest: &Option<String>,
+    tmp_dir: &Path,
+    stem: &str,
+    project_root: &Path,
+) -> EnginePaths {
+    // format 缓存落点先算好（在生产 `io` 之前，`cache_dir`/`digest` 还没被 move 走）：format 趟
+    // 收 dump 时要用它，与 `io.format_path` 走**同一个**函数，避免两处各拼一次名字。
+    //
+    // ⚠ 目录口径：`<缓存根>/formats/`（与 `bundles/` 并列）——这正是上游 `FormatCache` 的布局，
+    // 也解释器侧 `input_open_format` 的查找位置。先前这里用了缓存根，dump 会落到 `<缓存根>/`
+    // 而排版趟去 `<缓存根>/formats/` 找 ⇒ 报 `cannot open the format file "latex"`。
+    //
+    // **算不出不算错**：`io.format_present()` 会因此判"未命中"，真正要生成 format 时（format 趟）
+    // 才在下面显式报错——文案里说清是缺缓存目录还是缺 bundle digest（`BundleSource::None` 就是
+    // 没 digest 的那种，此时本就建不出 LaTeX format）。
+    let format_cache_dir = cache_dir.map(|d| d.join("formats"));
+    let format_target = crate::io::format_cache_path(
+        format_cache_dir.as_deref(),
+        digest.as_deref(),
+        crate::FORMAT_NAME,
+    )
+    .ok();
+    // 页哈希缓存落点（A 的判据）：**必须先算** —— `tmp_dir` 紧接着就被 `TectonicIo` 拿走了。
+    // 缓存文件名带引擎段（`ENGINE_ID`，已知债 #25）；口径定义在 core，与子进程档共用。
+    let pages_cache = latteset_core::xdv::pages_cache_path(tmp_dir, stem);
+    // PDF 产物身份记录（D-L4b：Full 也复用时的"磁盘 PDF 未被手改"证据）：同样必须在 `tmp_dir`
+    // 被 `TectonicIo` 拿走之前算好。
+    let pdf_id_cache = pdf_identity_cache_path(tmp_dir, stem);
+    // bib 判据缓存落点与 `.bib` 的解析根（同上：`project_root`/`tmp_dir` 紧接着被 `TectonicIo` 拿走）。
+    let bib_sig = bib_signature_path(tmp_dir, stem);
+    let bib_root = project_root.to_path_buf();
+    // ㊷ 同步数据补丁的落点（同上：`tmp_dir` 紧接着被 `TectonicIo` 拿走）：见 `crate::synctex`。
+    let mirror_dir = tmp_dir.to_path_buf();
+    EnginePaths {
+        format_cache_dir,
+        format_target,
+        pages_cache,
+        pdf_id_cache,
+        bib_sig,
+        bib_root,
+        mirror_dir,
     }
 }
 
