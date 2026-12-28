@@ -348,60 +348,17 @@ pub fn diagnose(m: &LogMessage) -> Option<Diagnosis> {
     let normalized = normalize_for_match(&m.message);
     let text = normalized.as_str();
 
-    // 1) 源文件编码（先判：它的报错文本里也含 "Unicode"/"byte"，避免被后面的规则抢走）
-    if text.contains("Invalid UTF-8 byte") {
-        return Some(d(
-            DiagnosisKind::NonUtf8Source,
-            "源文件含非法 UTF-8 字节——常见于 GBK 编码的旧文件",
-            "把该 .tex 另存为 UTF-8（Latteset 只支持 UTF-8 源码；GBK 旧文件请先转码）",
-        ));
+    if let Some(diag) = non_utf8_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 2) 需要外部工具的文档（ADR-0015 第 4 条）：biber / makeindex / glossaries。
-    //    事实口径（阶段② T9 真机实测）：引擎已统一为**内嵌 Tectonic**，它**不运行外部工具**
-    //    （没有上游子进程驱动的 `external_tool_pass`）⇒ biber 在 PATH 上也不会被调用、不产 `.bbl`，
-    //    引用/参考文献很可能未解析；makeindex / glossaries 同样只是跳过那一步。
-    //    检出即给可行动出路，不静默降级、也不建议"切回别的工具链再试一遍"当作无事发生。
-    if let Some(tool) = unsupported_tool(text) {
-        let cause = if tool == "biber" {
-            "该文档的参考文献需要外部 biber：Latteset 内嵌引擎不运行外部工具（不会调用 biber、不会生成 .bbl）\
-             ⇒ 引用/参考文献很可能是未解析的"
-                .to_string()
-        } else {
-            format!("该文档的构建步骤需要外部工具 {tool}：Latteset 内嵌引擎不会自动运行它，只跳过那一步")
-        };
-        return Some(d(
-            DiagnosisKind::UnsupportedTool,
-            cause,
-            "两条可行动出路：① 参考文献改用内建 bibtex——biblatex 写 \\usepackage[backend=bibtex]{biblatex}，\
-             或改用传统的 \\bibliography{...} + \\bibliographystyle{...}（引擎会跑内建 bibtex，正常生成 .bbl）；\
-             ② 索引/术语表暂时去掉 \\makeindex / \\printindex 或 \\makeglossaries / \\printglossaries——\
-             这两类 Latteset 内嵌引擎不会自动跑，静默跳过只会得到缺索引/术语表的 PDF，需要时先在命令行跑一次 \
-             makeindex / makeglossaries 再编译。留在 biber 上：先在本机命令行用 biber 生成 .bbl 再编译\
-             （引擎会读项目里的 .bbl；本机 biber 的版本要与文档用的 biblatex 匹配），或改用支持外部工具的\
-             其它构建流程",
-        ));
+    if let Some(diag) = unsupported_tool_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 3) ctex 字体集取值错（学位论文模板常见：fontset=windowsnew 之类）
-    if text.contains("fontset") && text.contains("could not be found") {
-        let name = capture_quoted(text).unwrap_or_else(|| "（未知）".into());
-        return Some(d(
-            DiagnosisKind::MissingFontset,
-            format!("ctex 字体集 {name} 不存在"),
-            "改用可用取值：fontset=windows（Windows 自带中易字体）或 fontset=fandol（TeX Live 自带，无需系统字体）",
-        ));
+    if let Some(diag) = fontset_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 4) 系统缺字体（fontspec）——字体名是**双引号**，不是反引号
-    if text.contains("cannot be found") || text.contains("cannot be loaded") {
-        let name = capture_double_quoted(text).unwrap_or_else(|| "（未知）".into());
-        return Some(d(
-            DiagnosisKind::MissingFont,
-            format!("系统里找不到字体 \"{name}\""),
-            "安装该字体，或改用随包字体（中文用 ctex 的 fontset=fandol，无需系统字体；也可换成 SimSun 等已装字体）；\
-             若该字体文件来自宏包集，可在「设置 → 引擎 → 宏包集来源」切到「在线完整宏包集」后重编",
-        ));
+    if let Some(diag) = missing_font_diagnosis(text) {
+        return Some(diag);
     }
 
     // 5) 缺文件：`.sty` / `.cls` / 其他
@@ -569,4 +526,71 @@ pub fn diagnose(m: &LogMessage) -> Option<Diagnosis> {
     }
 
     None
+}
+
+/// 规则 1：源文件编码（先判：它的报错文本里也含 "Unicode"/"byte"，避免被后面的规则抢走）。
+fn non_utf8_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Invalid UTF-8 byte") {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::NonUtf8Source,
+        "源文件含非法 UTF-8 字节——常见于 GBK 编码的旧文件",
+        "把该 .tex 另存为 UTF-8（Latteset 只支持 UTF-8 源码；GBK 旧文件请先转码）",
+    ))
+}
+
+/// 规则 2：需要外部工具的文档（ADR-0015 第 4 条）：biber / makeindex / glossaries。
+///
+/// 事实口径（阶段② T9 真机实测）：引擎已统一为**内嵌 Tectonic**，它**不运行外部工具**
+/// （没有上游子进程驱动的 `external_tool_pass`）⇒ biber 在 PATH 上也不会被调用、不产 `.bbl`，
+/// 引用/参考文献很可能未解析；makeindex / glossaries 同样只是跳过那一步。
+/// 检出即给可行动出路，不静默降级、也不建议"切回别的工具链再试一遍"当作无事发生。
+fn unsupported_tool_diagnosis(text: &str) -> Option<Diagnosis> {
+    let tool = unsupported_tool(text)?;
+    let cause = if tool == "biber" {
+        "该文档的参考文献需要外部 biber：Latteset 内嵌引擎不运行外部工具（不会调用 biber、不会生成 .bbl）\
+         ⇒ 引用/参考文献很可能是未解析的"
+            .to_string()
+    } else {
+        format!("该文档的构建步骤需要外部工具 {tool}：Latteset 内嵌引擎不会自动运行它，只跳过那一步")
+    };
+    Some(d(
+        DiagnosisKind::UnsupportedTool,
+        cause,
+        "两条可行动出路：① 参考文献改用内建 bibtex——biblatex 写 \\usepackage[backend=bibtex]{biblatex}，\
+         或改用传统的 \\bibliography{...} + \\bibliographystyle{...}（引擎会跑内建 bibtex，正常生成 .bbl）；\
+         ② 索引/术语表暂时去掉 \\makeindex / \\printindex 或 \\makeglossaries / \\printglossaries——\
+         这两类 Latteset 内嵌引擎不会自动跑，静默跳过只会得到缺索引/术语表的 PDF，需要时先在命令行跑一次 \
+         makeindex / makeglossaries 再编译。留在 biber 上：先在本机命令行用 biber 生成 .bbl 再编译\
+         （引擎会读项目里的 .bbl；本机 biber 的版本要与文档用的 biblatex 匹配），或改用支持外部工具的\
+         其它构建流程",
+    ))
+}
+
+/// 规则 3：ctex 字体集取值错（学位论文模板常见：fontset=windowsnew 之类）。
+fn fontset_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !(text.contains("fontset") && text.contains("could not be found")) {
+        return None;
+    }
+    let name = capture_quoted(text).unwrap_or_else(|| "（未知）".into());
+    Some(d(
+        DiagnosisKind::MissingFontset,
+        format!("ctex 字体集 {name} 不存在"),
+        "改用可用取值：fontset=windows（Windows 自带中易字体）或 fontset=fandol（TeX Live 自带，无需系统字体）",
+    ))
+}
+
+/// 规则 4：系统缺字体（fontspec）——字体名是**双引号**，不是反引号。
+fn missing_font_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !(text.contains("cannot be found") || text.contains("cannot be loaded")) {
+        return None;
+    }
+    let name = capture_double_quoted(text).unwrap_or_else(|| "（未知）".into());
+    Some(d(
+        DiagnosisKind::MissingFont,
+        format!("系统里找不到字体 \"{name}\""),
+        "安装该字体，或改用随包字体（中文用 ctex 的 fontset=fandol，无需系统字体；也可换成 SimSun 等已装字体）；\
+         若该字体文件来自宏包集，可在「设置 → 引擎 → 宏包集来源」切到「在线完整宏包集」后重编",
+    ))
 }
