@@ -1224,44 +1224,21 @@ fn run_engines(
                 "库形态排版趟数"
             );
 
-            // ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）。
-            //
-            // **必须与子进程档用同一个函数**（`latteset_core::xdv::page_hashes`）：若两套口径不同，
-            // 换形态时前端会把整篇判成"变了"（全量重绘）。所以我们**不另写解析器**，直接把捕获表里
-            // 的 XDV 字节喂给同一个函数 —— 与子进程档读 `tmp/<stem>.xdv` 拿到的是同一份数据。
-            // 这也解释了为什么这里没用 `XdvParser`：流式解析是「编译中页事件」（P5）的入口，
-            // 而 A/B/C 只要最终页表，用同一函数才能保证与子进程档**逐页可比**。
-            page_hashes = {
-                let bytes = capture_bytes(&shared, &xdv_name).unwrap_or_default();
-                latteset_core::xdv::page_hashes(&bytes)
-            };
-            let prev_pages = std::fs::read_to_string(&pages_cache)
-                .ok()
-                .and_then(|t| latteset_core::xdv::parse_pages_cache(&t));
-            // A（D-L4b）：页逐字节未变 **且** 磁盘 PDF 仍是上次产出的那一份 ⇒ 跳过转换与拷贝。
-            // - Quick（编辑触发）：一直允许（"内容没变的编辑"的快速路径）；
-            // - Full：产品已批准（2026-11-20）在同样条件下也跳过 —— 页哈希证明排版结果等价，
-            //   磁盘身份证明 PDF 未被用户手改/替换/删除，两者同时成立才复用；
-            // - `LATTESET_A_FULL=0` 可关（A/B 复核）。
-            let allow_full_reuse = !wants_full || full_reuse_enabled();
-            reuse_pdf = allow_full_reuse
-                && should_reuse_pdf(
-                    &page_hashes,
-                    prev_pages.as_deref(),
-                    pdf_unchanged_since_we_wrote_it(&pdf_dst, &pdf_id_cache),
-                );
-            if reuse_pdf {
-                info!(
-                    pages = page_hashes.len(),
-                    requested_full = wants_full,
-                    "页哈希与上次逐页相同，且磁盘 PDF 未被改动：跳过 XDV→PDF 转换与拷贝（复用现有产物）"
-                );
-            } else {
-                let mut pdf_engine = XdvipdfmxEngine::default();
-                pdf_engine
-                    .process(&mut launcher, &xdv_name, &pdf_name)
-                    .map_err(|e| format!("XDV→PDF 失败：{e:#}"))?;
-            }
+            // ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）
+            //    （run_engines 原子拆分⑥：逐字外提到 [`run_page_hashes_and_conversion`]，语义不变；
+            //    计时打点 `phase_ms.2` 留在调用侧。）
+            let (hashes, reuse) = run_page_hashes_and_conversion(
+                &mut launcher,
+                &shared,
+                &xdv_name,
+                &pdf_name,
+                &pages_cache,
+                &pdf_dst,
+                &pdf_id_cache,
+                wants_full,
+            )?;
+            page_hashes = hashes;
+            reuse_pdf = reuse;
             phase_ms.2 = t_start.elapsed().as_millis();
             Ok(())
         })()
@@ -1561,6 +1538,58 @@ fn run_bib_gate(
         }
     }
     Ok((bib_done, force_rerun))
+}
+
+/// ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）。
+/// 返回 `(page_hashes, reuse_pdf)`；计时打点（`phase_ms.2`）留在调用侧。
+/// （run_engines 原子拆分⑥：从 IIFE 收尾逐字抽出，语义不变。）
+fn run_page_hashes_and_conversion(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    shared: &SharedCapture,
+    xdv_name: &str,
+    pdf_name: &str,
+    pages_cache: &Path,
+    pdf_dst: &Path,
+    pdf_id_cache: &Path,
+    wants_full: bool,
+) -> Result<(Vec<u64>, bool), String> {
+    // **必须与子进程档用同一个函数**（`latteset_core::xdv::page_hashes`）：若两套口径不同，
+    // 换形态时前端会把整篇判成"变了"（全量重绘）。所以我们**不另写解析器**，直接把捕获表里
+    // 的 XDV 字节喂给同一个函数 —— 与子进程档读 `tmp/<stem>.xdv` 拿到的是同一份数据。
+    // 这也解释了为什么这里没用 `XdvParser`：流式解析是「编译中页事件」（P5）的入口，
+    // 而 A/B/C 只要最终页表，用同一函数才能保证与子进程档**逐页可比**。
+    let page_hashes = {
+        let bytes = capture_bytes(shared, xdv_name).unwrap_or_default();
+        latteset_core::xdv::page_hashes(&bytes)
+    };
+    let prev_pages = std::fs::read_to_string(pages_cache)
+        .ok()
+        .and_then(|t| latteset_core::xdv::parse_pages_cache(&t));
+    // A（D-L4b）：页逐字节未变 **且** 磁盘 PDF 仍是上次产出的那一份 ⇒ 跳过转换与拷贝。
+    // - Quick（编辑触发）：一直允许（"内容没变的编辑"的快速路径）；
+    // - Full：产品已批准（2026-11-20）在同样条件下也跳过 —— 页哈希证明排版结果等价，
+    //   磁盘身份证明 PDF 未被用户手改/替换/删除，两者同时成立才复用；
+    // - `LATTESET_A_FULL=0` 可关（A/B 复核）。
+    let allow_full_reuse = !wants_full || full_reuse_enabled();
+    let reuse_pdf = allow_full_reuse
+        && should_reuse_pdf(
+            &page_hashes,
+            prev_pages.as_deref(),
+            pdf_unchanged_since_we_wrote_it(pdf_dst, pdf_id_cache),
+        );
+    if reuse_pdf {
+        info!(
+            pages = page_hashes.len(),
+            requested_full = wants_full,
+            "页哈希与上次逐页相同，且磁盘 PDF 未被改动：跳过 XDV→PDF 转换与拷贝（复用现有产物）"
+        );
+    } else {
+        let mut pdf_engine = XdvipdfmxEngine::default();
+        pdf_engine
+            .process(launcher, xdv_name, pdf_name)
+            .map_err(|e| format!("XDV→PDF 失败：{e:#}"))?;
+    }
+    Ok((page_hashes, reuse_pdf))
 }
 
 #[async_trait]
