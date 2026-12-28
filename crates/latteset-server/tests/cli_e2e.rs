@@ -36,6 +36,15 @@ impl Fixture {
         Self { dir }
     }
 
+    /// 无根夹具：目录里没有任何 `.tex`（验证根检测边界：root_file 应为 null）。
+    fn bare(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("latteset-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".config")).unwrap();
+        std::fs::write(dir.join("README.txt"), "没有 tex\n").unwrap();
+        Self { dir }
+    }
+
     fn project(&self) -> &Path {
         &self.dir
     }
@@ -202,4 +211,63 @@ fn read_missing_file_reports_structured_error() {
     let err = &v["error"];
     assert!(err.get("code").is_some(), "错误应带 code：{v}");
     assert!(err.get("message").is_some(), "错误应带 message：{v}");
+}
+
+#[test]
+fn outline_lists_document_sections() {
+    let f = Fixture::new("outline");
+    let (code, stdout, _err) = run_cli(&f, &["outline"]);
+    assert_eq!(code, 0);
+    let v = json_of(&stdout);
+    assert_eq!(v["ok"], json!(true));
+    let outline = v["outline"].as_array().expect("outline 应为数组");
+    assert!(!outline.is_empty(), "夹具含 \\section{{一}}，大纲不应为空：{v}");
+}
+
+#[test]
+fn write_accepts_stdin_marker() {
+    // `write <路径> -`：内容从 stdin 读（躲开 shell 对特殊字符的展开）。
+    let f = Fixture::new("write-stdin");
+    use std::io::Write;
+    use std::process::Stdio;
+    let exe = env!("CARGO_BIN_EXE_latteset-cli");
+    let mut child = Command::new(exe)
+        .arg("--project")
+        .arg(f.project())
+        .arg("--config-dir")
+        .arg(f.config())
+        .args(["write", "chapters/stdin.tex", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 latteset-cli 失败");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all("从 stdin 写入\n".as_bytes())
+        .unwrap(); // 句柄在此 drop ⇒ 管道关闭 ⇒ CLI 读到 EOF
+    let out = child.wait_with_output().expect("等待子进程");
+    assert!(out.status.success(), "write - 应成功：{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).expect("stdout JSON");
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(
+        std::fs::read_to_string(f.path("chapters/stdin.tex")).unwrap(),
+        "从 stdin 写入\n",
+        "stdin 内容应落盘"
+    );
+}
+
+#[test]
+fn open_without_tex_root_reports_no_root_file() {
+    let f = Fixture::bare("no-root");
+    let (code, stdout, _err) = run_cli(&f, &["open"]);
+    assert_eq!(code, 0);
+    let v = json_of(&stdout);
+    assert_eq!(v["ok"], json!(true));
+    assert!(
+        v["project"]["root_file"].is_null(),
+        "目录无 .tex 时 root_file 应为 null：{v}"
+    );
 }
