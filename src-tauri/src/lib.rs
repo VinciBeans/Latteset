@@ -148,34 +148,7 @@ pub fn run() {
                 app.path().app_cache_dir().ok(),
                 shipped_bundle.clone(),
             );
-            // T16 / T22 B3 缓存 GC：启动时（此时还没有编译在跑）按"当前 digest + 最近 N"清掉旧
-            // format/data/hash。**当前 digest 由同一 bundle 解析器给出**（随包/显式/在线各自的
-            // digest；在线只读缓存、零网络）；解析不出 ⇒ `gc_cache` 整体不动（宁可不清理，也不猜）。
-            // 上限可配：LATTESET_CACHE_KEEP（默认 3，见 latteset-tectonic::cache_keep_from_env）。
-            if let Some(cache) = resource_cache.clone() {
-                let keep = latteset_tectonic::cache_keep_from_env();
-                let bundle = resource_bundle.clone();
-                std::thread::spawn(move || {
-                    let current = latteset_tectonic::current_bundle_digest(&bundle, &cache);
-                    if current.is_none() {
-                        tracing::debug!("缓存 GC：解析不出当前 bundle digest ⇒ 本次不动缓存（保守）");
-                    }
-                    let report = latteset_tectonic::gc_cache(&cache, keep, current.as_deref());
-                    if report.deleted_formats + report.deleted_data + report.deleted_hashes > 0 {
-                        tracing::info!(
-                            deleted_formats = report.deleted_formats,
-                            deleted_data = report.deleted_data,
-                            deleted_hashes = report.deleted_hashes,
-                            freed_bytes = report.freed_bytes,
-                            kept = ?report.kept_digests,
-                            current_digest = ?current,
-                            "缓存 GC 完成（保留当前 digest + 最近 N；LATTESET_CACHE_KEEP）"
-                        );
-                    }
-                });
-            } else {
-                tracing::debug!("没有缓存目录 ⇒ 跳过缓存 GC");
-            }
+            spawn_cache_gc(resource_cache.clone(), resource_bundle.clone());
             // setup 闭包不是 tokio 上下文：用 tauri 的 runtime（任何线程可用）
             let (scheduler, scheduler_task) = Scheduler::create(runner, emitter);
             tauri::async_runtime::spawn(scheduler_task.run());
@@ -296,6 +269,42 @@ fn init_tracing() {
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
         .init();
+}
+
+/// T16 / T22 B3 缓存 GC：启动时（此时还没有编译在跑）按"当前 digest + 最近 N"清掉旧
+/// format/data/hash。**当前 digest 由同一 bundle 解析器给出**（随包/显式/在线各自的
+/// digest；在线只读缓存、零网络）；解析不出 ⇒ `gc_cache` 整体不动（宁可不清理，也不猜）。
+/// 上限可配：LATTESET_CACHE_KEEP（默认 3，见 latteset-tectonic::cache_keep_from_env）。
+///
+/// src-tauri `run` 原子拆分②：自 setup 闭包逐字外提（零 app 依赖；cache/bundle 由调用侧 clone 传入）。
+fn spawn_cache_gc(
+    resource_cache: Option<PathBuf>,
+    resource_bundle: latteset_tectonic::BundleSource,
+) {
+    if let Some(cache) = resource_cache {
+        let keep = latteset_tectonic::cache_keep_from_env();
+        let bundle = resource_bundle;
+        std::thread::spawn(move || {
+            let current = latteset_tectonic::current_bundle_digest(&bundle, &cache);
+            if current.is_none() {
+                tracing::debug!("缓存 GC：解析不出当前 bundle digest ⇒ 本次不动缓存（保守）");
+            }
+            let report = latteset_tectonic::gc_cache(&cache, keep, current.as_deref());
+            if report.deleted_formats + report.deleted_data + report.deleted_hashes > 0 {
+                tracing::info!(
+                    deleted_formats = report.deleted_formats,
+                    deleted_data = report.deleted_data,
+                    deleted_hashes = report.deleted_hashes,
+                    freed_bytes = report.freed_bytes,
+                    kept = ?report.kept_digests,
+                    current_digest = ?current,
+                    "缓存 GC 完成（保留当前 digest + 最近 N；LATTESET_CACHE_KEEP）"
+                );
+            }
+        });
+    } else {
+        tracing::debug!("没有缓存目录 ⇒ 跳过缓存 GC");
+    }
 }
 
 /// specta builder：命令 + 事件（modules.md §4 契约的单一事实来源）。
