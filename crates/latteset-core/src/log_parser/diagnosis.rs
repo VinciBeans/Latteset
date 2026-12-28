@@ -348,85 +348,23 @@ pub fn diagnose(m: &LogMessage) -> Option<Diagnosis> {
     let normalized = normalize_for_match(&m.message);
     let text = normalized.as_str();
 
-    if let Some(diag) = non_utf8_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = unsupported_tool_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = fontset_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = missing_font_diagnosis(text) {
-        return Some(diag);
-    }
-
-    if let Some(diag) = missing_file_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = option_clash_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = undefined_control_sequence_diagnosis(text, &m.message) {
-        return Some(diag);
-    }
-    if let Some(diag) = unclosed_group_diagnosis(text, &m.message) {
-        return Some(diag);
-    }
-
-    if let Some(diag) = missing_math_mode_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = extra_brace_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = missing_begin_document_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = double_script_diagnosis(text) {
-        return Some(diag);
-    }
-    if let Some(diag) = misplaced_alignment_diagnosis(text) {
-        return Some(diag);
-    }
-
-    // 14) 写不出中间文件（roadmap ㉖ 的首个实测证据：2026-09 冷跑 hithesis 复现）
-    // **必须排在 Emergency stop 之前**：这段日志里两条常常落在同一条聚合消息里，而
-    // "写不出文件"才是根因、也才有可操作修法；Emergency stop 只是它的收尾。
-    if text.contains("I can't write on file") {
-        let file = capture_quoted(text).unwrap_or_else(|| "（未知文件）".into());
-        return Some(d(
-            DiagnosisKind::AuxWriteFailed,
-            format!("写不出中间文件 {file}——\\include{{子目录/文件}} 要在中间文件目录里写同名 .aux，而那个子目录不存在"),
-            "把根文件里的 \\include{子目录/文件} 改成 \\input{子目录/文件}（\\input 不写子文件 .aux，可绕开）",
-        ));
-    }
-
-    // 15) Emergency stop（连锁反应的收尾，通常不是根因）
-    if text.contains("Emergency stop") {
-        return Some(d(
-            DiagnosisKind::EmergencyStop,
-            "编译被紧急中止（Emergency stop）——这通常是「前面某条错误」的连锁反应",
-            "先修列表里第一条错误再重新编译；只看这一条会找不到根因",
-        ));
-    }
-    // 16) 兜底：至少点出是哪个宏包/文档类报的错
-    if let Some(pkg) = capture_package_name(text) {
-        let first = m.message.lines().next().unwrap_or("").trim();
-        return Some(d_no_hint(
-            DiagnosisKind::PackageError,
-            format!("宏包 {pkg} 报错：{first}"),
-        ));
-    }
-    if text.contains("LaTeX Error") || (m.kind == MessageKind::Error && text.starts_with('!')) {
-        let first = m.message.lines().next().unwrap_or("").trim();
-        return Some(d_no_hint(
-            DiagnosisKind::LatexError,
-            format!("LaTeX 报错：{first}"),
-        ));
-    }
-
-    None
+    // 顺序即优先级，不要重排（14「写不出文件」必须排在 15 Emergency stop 之前）。
+    non_utf8_diagnosis(text)
+        .or_else(|| unsupported_tool_diagnosis(text))
+        .or_else(|| fontset_diagnosis(text))
+        .or_else(|| missing_font_diagnosis(text))
+        .or_else(|| missing_file_diagnosis(text))
+        .or_else(|| option_clash_diagnosis(text))
+        .or_else(|| undefined_control_sequence_diagnosis(text, &m.message))
+        .or_else(|| unclosed_group_diagnosis(text, &m.message))
+        .or_else(|| missing_math_mode_diagnosis(text))
+        .or_else(|| extra_brace_diagnosis(text))
+        .or_else(|| missing_begin_document_diagnosis(text))
+        .or_else(|| double_script_diagnosis(text))
+        .or_else(|| misplaced_alignment_diagnosis(text))
+        .or_else(|| aux_write_failed_diagnosis(text))
+        .or_else(|| emergency_stop_diagnosis(text))
+        .or_else(|| fallback_diagnosis(text, m))
 }
 
 /// 规则 1：源文件编码（先判：它的报错文本里也含 "Unicode"/"byte"，避免被后面的规则抢走）。
@@ -647,4 +585,51 @@ fn misplaced_alignment_diagnosis(text: &str) -> Option<Diagnosis> {
         "在表格/对齐环境之外出现了 &",
         "& 只能用在 tabular、array、align 等环境里；正文里的 & 要写成 \\&",
     ))
+}
+
+/// 规则 14：写不出中间文件（roadmap ㉖ 的首个实测证据：2026-09 冷跑 hithesis 复现）。
+///
+/// **必须排在 Emergency stop 之前**：这段日志里两条常常落在同一条聚合消息里，而
+/// "写不出文件"才是根因、也才有可操作修法；Emergency stop 只是它的收尾。
+fn aux_write_failed_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("I can't write on file") {
+        return None;
+    }
+    let file = capture_quoted(text).unwrap_or_else(|| "（未知文件）".into());
+    Some(d(
+        DiagnosisKind::AuxWriteFailed,
+        format!("写不出中间文件 {file}——\\include{{子目录/文件}} 要在中间文件目录里写同名 .aux，而那个子目录不存在"),
+        "把根文件里的 \\include{子目录/文件} 改成 \\input{子目录/文件}（\\input 不写子文件 .aux，可绕开）",
+    ))
+}
+
+/// 规则 15：Emergency stop（连锁反应的收尾，通常不是根因）。
+fn emergency_stop_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Emergency stop") {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::EmergencyStop,
+        "编译被紧急中止（Emergency stop）——这通常是「前面某条错误」的连锁反应",
+        "先修列表里第一条错误再重新编译；只看这一条会找不到根因",
+    ))
+}
+
+/// 规则 16：兜底：至少点出是哪个宏包/文档类报的错，或至少给一条 LaTeX 报错。
+fn fallback_diagnosis(text: &str, m: &LogMessage) -> Option<Diagnosis> {
+    if let Some(pkg) = capture_package_name(text) {
+        let first = m.message.lines().next().unwrap_or("").trim();
+        return Some(d_no_hint(
+            DiagnosisKind::PackageError,
+            format!("宏包 {pkg} 报错：{first}"),
+        ));
+    }
+    if text.contains("LaTeX Error") || (m.kind == MessageKind::Error && text.starts_with('!')) {
+        let first = m.message.lines().next().unwrap_or("").trim();
+        return Some(d_no_hint(
+            DiagnosisKind::LatexError,
+            format!("LaTeX 报错：{first}"),
+        ));
+    }
+    None
 }
