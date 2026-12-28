@@ -374,49 +374,20 @@ pub fn diagnose(m: &LogMessage) -> Option<Diagnosis> {
         return Some(diag);
     }
 
-    // 9) 数学模式
-    if text.contains("Missing $ inserted") {
-        return Some(d(
-            DiagnosisKind::MissingMathMode,
-            "在数学模式之外用了上下标（_ 或 ^）等数学符号",
-            "把该片段放进 $...$ 或 \\(...\\)；表格/正文里的下标尤其容易漏",
-        ));
+    if let Some(diag) = missing_math_mode_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 10) 多余右花括号
-    if text.contains("Too many }'s") {
-        return Some(d(
-            DiagnosisKind::ExtraBrace,
-            "多了一个右花括号 }",
-            "检查该行附近的 { } 配对（常见于宏定义结尾多打一个 }）",
-        ));
+    if let Some(diag) = extra_brace_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 11) 缺 \begin{document}
-    if text.contains("Missing \\begin{document}") {
-        return Some(d(
-            DiagnosisKind::MissingBeginDocument,
-            "缺少 \\begin{document}",
-            "正文内容必须写在 \\begin{document} 与 \\end{document} 之间；也可能是把 \\documentclass 写漏了",
-        ));
+    if let Some(diag) = missing_begin_document_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 12) 重复上下标
-    if text.contains("Double subscript") || text.contains("Double superscript") {
-        return Some(d(
-            DiagnosisKind::DoubleScript,
-            "同一个位置重复使用了上下标",
-            "用花括号分组，例如 x_{a_b} 或 x^{2}_{i}",
-        ));
+    if let Some(diag) = double_script_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 13) 表格外的 &
-    if text.contains("Misplaced alignment tab character") {
-        return Some(d(
-            DiagnosisKind::MisplacedAlignment,
-            "在表格/对齐环境之外出现了 &",
-            "& 只能用在 tabular、array、align 等环境里；正文里的 & 要写成 \\&",
-        ));
+    if let Some(diag) = misplaced_alignment_diagnosis(text) {
+        return Some(diag);
     }
 
     // 14) 写不出中间文件（roadmap ㉖ 的首个实测证据：2026-09 冷跑 hithesis 复现）
@@ -615,5 +586,65 @@ fn unclosed_group_diagnosis(text: &str, message: &str) -> Option<Diagnosis> {
         DiagnosisKind::UnclosedGroup,
         format!("{cmd} 的参数没有闭合（缺少右花括号 }}）"),
         "检查该命令的 { } 是否配对；宏定义或环境体里漏掉 } 也会报这条",
+    ))
+}
+
+/// 规则 9：数学模式。
+fn missing_math_mode_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Missing $ inserted") {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::MissingMathMode,
+        "在数学模式之外用了上下标（_ 或 ^）等数学符号",
+        "把该片段放进 $...$ 或 \\(...\\)；表格/正文里的下标尤其容易漏",
+    ))
+}
+
+/// 规则 10：多余右花括号。
+fn extra_brace_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Too many }'s") {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::ExtraBrace,
+        "多了一个右花括号 }",
+        "检查该行附近的 { } 配对（常见于宏定义结尾多打一个 }）",
+    ))
+}
+
+/// 规则 11：缺 `\begin{document}`。
+fn missing_begin_document_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Missing \\begin{document}") {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::MissingBeginDocument,
+        "缺少 \\begin{document}",
+        "正文内容必须写在 \\begin{document} 与 \\end{document} 之间；也可能是把 \\documentclass 写漏了",
+    ))
+}
+
+/// 规则 12：重复上下标。
+fn double_script_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !(text.contains("Double subscript") || text.contains("Double superscript")) {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::DoubleScript,
+        "同一个位置重复使用了上下标",
+        "用花括号分组，例如 x_{a_b} 或 x^{2}_{i}",
+    ))
+}
+
+/// 规则 13：表格外的 `&`。
+fn misplaced_alignment_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Misplaced alignment tab character") {
+        return None;
+    }
+    Some(d(
+        DiagnosisKind::MisplacedAlignment,
+        "在表格/对齐环境之外出现了 &",
+        "& 只能用在 tabular、array、align 等环境里；正文里的 & 要写成 \\&",
     ))
 }
