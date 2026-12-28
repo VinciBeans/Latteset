@@ -950,27 +950,20 @@ fn run_engines(
     // Full = 跑到中间产物稳定。
     let wants_full = matches!(requested_kind, CompileKind::Full);
 
-    // ---- 流式出图（roadmap ㉞）：编译期把"已完成页"变成部分 PDF，写 `tmp/<stem>.preview.pdf` ----
-    // 上下文必须**在这里**组装：紧接着 `project_root`/`tmp_dir`/`cache_dir`/`cancel` 就被
-    // `TectonicIo` 与 format 缓存路径拿走了。闸门（"还会再跑一趟" + 第 1 趟够长 + 页数有涨 +
-    // 总数 ≤8）在 `preview` 模块里；这里只负责**在趟边界**调 `paint()`。
-    // `LATTESET_PREVIEW_STREAM=0` 可关（A/B 复核用：对比开/关的编译墙钟）。
-    let mut preview_painter = if crate::preview::stream_enabled() {
-        Some(crate::preview::PartialPainter::new(crate::preview::PreviewContext {
-            bundle_source: bundle_source.clone(),
-            only_cached,
-            cache_dir: cache_dir.clone(),
-            project_root: project_root.clone(),
-            tmp_dir: tmp_dir.clone(),
-            stem: stem.clone(),
-            xdv_name: xdv_name.clone(),
-            shared: shared.clone(),
-            progress: progress.clone(),
-            cancel: cancel.clone(),
-        }))
-    } else {
-        None
-    };
+    // ---- 流式出图（roadmap ㉞）：上下文须在 `TectonicIo` 拿走输入前组装；趟边界调 `paint()`
+    //      （run_engines 原子拆分⑫：逐字外提到 [`build_preview_painter`]）。----
+    let mut preview_painter = build_preview_painter(
+        &bundle_source,
+        only_cached,
+        &cache_dir,
+        &project_root,
+        &tmp_dir,
+        &stem,
+        &xdv_name,
+        &shared,
+        &progress,
+        &cancel,
+    );
 
     // T14 基线打点：prep_ms = bundle 打开（detect_bundle + digest）+ 主文件读（异步侧已计时）。
     // 只用于测量归因，不参与任何判定（语义不变）。
@@ -1105,6 +1098,42 @@ fn run_engines(
         ),
         Err(msg) => finalize_failure(msg, &log_text, &requests, &project_root_for_hints, &log_ring),
     }
+}
+
+/// ---- 流式出图（roadmap ㉞）：编译期把"已完成页"变成部分 PDF，写 `tmp/<stem>.preview.pdf` ----
+/// 上下文必须在 `project_root`/`tmp_dir`/`cache_dir`/`cancel` 被 `TectonicIo` 与 format 缓存路径
+/// 拿走之前组装（run_engines 在 setup 阶段调本函数）。闸门（"还会再跑一趟" + 第 1 趟够长 +
+/// 页数有涨 + 总数 ≤8）在 `preview` 模块里；这里只负责组装，趟边界调 `paint()`。
+/// `LATTESET_PREVIEW_STREAM=0` 可关（A/B 复核用：对比开/关的编译墙钟）。
+/// （run_engines 原子拆分⑫：逐字外提，语义不变；依赖值多，加 `too_many_arguments` 豁免。）
+#[allow(clippy::too_many_arguments)]
+fn build_preview_painter(
+    bundle_source: &BundleSource,
+    only_cached: bool,
+    cache_dir: &Option<PathBuf>,
+    project_root: &Path,
+    tmp_dir: &Path,
+    stem: &str,
+    xdv_name: &str,
+    shared: &SharedCapture,
+    progress: &Arc<dyn CompileProgress>,
+    cancel: &Arc<AtomicBool>,
+) -> Option<crate::preview::PartialPainter> {
+    if !crate::preview::stream_enabled() {
+        return None;
+    }
+    Some(crate::preview::PartialPainter::new(crate::preview::PreviewContext {
+        bundle_source: bundle_source.clone(),
+        only_cached,
+        cache_dir: cache_dir.clone(),
+        project_root: project_root.to_path_buf(),
+        tmp_dir: tmp_dir.to_path_buf(),
+        stem: stem.to_owned(),
+        xdv_name: xdv_name.to_owned(),
+        shared: shared.clone(),
+        progress: progress.clone(),
+        cancel: cancel.clone(),
+    }))
 }
 
 /// ② bundle 打开（§3.4 第 2 步）+ ②b **bundle digest**（V-02）。
