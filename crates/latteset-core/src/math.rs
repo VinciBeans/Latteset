@@ -121,18 +121,7 @@ pub fn math_at(source: &str, offset: usize) -> Option<MathExpr> {
 
         if let Some(state) = &open {
             // ---- 收尾判定（`\)`/`\]`/`$$` 都是"先看结尾"） ----
-            let closed_end = match state {
-                Open::InlineDollar { .. } => (c == b'$' && brace == 0).then_some(i + 1),
-                Open::InlineParen { .. } => (c == b'\\' && bytes.get(i + 1) == Some(&b')'))
-                    .then_some(i + 2),
-                Open::DisplayDollar { .. } => (c == b'$' && bytes.get(i + 1) == Some(&b'$'))
-                    .then_some(i + 2),
-                Open::DisplayBracket { .. } => (c == b'\\' && bytes.get(i + 1) == Some(&b']'))
-                    .then_some(i + 2),
-                Open::Env { end, .. } => bytes[i..]
-                    .starts_with(end.as_bytes())
-                    .then_some(i + end.len()),
-            };
+            let closed_end = closing_end(state, bytes, i, brace);
             if let Some(end) = closed_end {
                 // 命中判定必须是**闭区间左端 + 开区间右端**：只看 `offset < end` 会让公式**之前**的
                 // 光标也算命中（单测 `non_math_environment_is_not_a_formula` 抓到的就是这个）。
@@ -217,6 +206,26 @@ pub fn math_at(source: &str, offset: usize) -> Option<MathExpr> {
 
     // 走到文件末尾仍未收尾 ⇒ 不猜（见模块文档）
     None
+}
+
+/// 收尾判定：当前状态在 `i` 处是否出现收尾记号；命中返回收尾后的偏移。
+fn closing_end(state: &Open, bytes: &[u8], i: usize, brace: i32) -> Option<usize> {
+    let c = bytes[i];
+    match state {
+        Open::InlineDollar { .. } => (c == b'$' && brace == 0).then_some(i + 1),
+        Open::InlineParen { .. } => {
+            (c == b'\\' && bytes.get(i + 1) == Some(&b')')).then_some(i + 2)
+        }
+        Open::DisplayDollar { .. } => {
+            (c == b'$' && bytes.get(i + 1) == Some(&b'$')).then_some(i + 2)
+        }
+        Open::DisplayBracket { .. } => {
+            (c == b'\\' && bytes.get(i + 1) == Some(&b']')).then_some(i + 2)
+        }
+        Open::Env { end, .. } => bytes[i..]
+            .starts_with(end.as_bytes())
+            .then_some(i + end.len()),
+    }
 }
 
 /// 收尾善后：定形态与正文范围、判空；空公式返回 `None`（"没有东西可排"）。
