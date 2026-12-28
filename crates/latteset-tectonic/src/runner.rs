@@ -1452,24 +1452,33 @@ fn run_engines(
                 page_hashes,
             }
         }
-        Err(msg) => {
-            // 判据 4：失败不静默——优先给结构化错误列表（`.log` 是权威），否则 IoError + 输入请求证据。
-            // D7：源码版模板提示（`.ins`/`.dtx`）在失败路径保留阶段①语义，不静默丢。
-            let errors = enrich_source_release_hints(entries_from_log(&log_text, true), &project_root_for_hints);
-            if !errors.is_empty() {
-                debug!(count = errors.len(), "库形态失败：已从 I/O 层捕获的 .log 解析出错误条目");
-                CompileOutcome::ContentError { errors }
-            } else {
-                let ring = log_ring.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let tail: Vec<String> = ring.iter().rev().take(5).cloned().collect();
-                CompileOutcome::IoError {
-                    message: format!(
-                        "{msg}；引擎请求的输入：{}；引擎日志尾部：{}",
-                        summarize(&requests),
-                        if tail.is_empty() { "（无）".to_owned() } else { tail.join(" | ") }
-                    ),
-                }
-            }
+        Err(msg) => finalize_failure(msg, &log_text, &requests, &project_root_for_hints, &log_ring),
+    }
+}
+
+/// 判据 4：失败不静默——优先给结构化错误列表（`.log` 是权威），否则 IoError + 输入请求证据。
+/// D7：源码版模板提示（`.ins`/`.dtx`）在失败路径保留阶段①语义，不静默丢。
+/// （run_engines 原子拆分①：从 Err 分支逐字抽出，语义不变。）
+fn finalize_failure(
+    msg: String,
+    log_text: &str,
+    requests: &[String],
+    project_root: &Path,
+    log_ring: &Arc<Mutex<Vec<String>>>,
+) -> CompileOutcome {
+    let errors = enrich_source_release_hints(entries_from_log(log_text, true), project_root);
+    if !errors.is_empty() {
+        debug!(count = errors.len(), "库形态失败：已从 I/O 层捕获的 .log 解析出错误条目");
+        CompileOutcome::ContentError { errors }
+    } else {
+        let ring = log_ring.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tail: Vec<String> = ring.iter().rev().take(5).cloned().collect();
+        CompileOutcome::IoError {
+            message: format!(
+                "{msg}；引擎请求的输入：{}；引擎日志尾部：{}",
+                summarize(requests),
+                if tail.is_empty() { "（无）".to_owned() } else { tail.join(" | ") }
+            ),
         }
     }
 }
