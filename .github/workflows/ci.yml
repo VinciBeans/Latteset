@@ -19,8 +19,8 @@ name: CI
 #   - 移除 `push: branches: [master]` 触发：PR CI 已验证同一代码树，合并后重跑纯冗余；
 #     上游漂移（如 2026-12 GitLab 归档格式变更）由每周定时巡检 + 手动 workflow_dispatch 兜底。
 #   - concurrency：同分支新推送自动取消进行中的旧 run，避免排队白跑。
-#   - ⚠ 现行 ruleset 未配置 required status checks，跳过的 job 不会阻塞合并；将来若把 CI 设为
-#     必过项，需补一个 always() 汇总 job 作为必过检查名（skipped 的必过检查会阻塞合并）。
+#   - ✅ ruleset 已配置 required status checks「CI gate」（always() 汇总 job，见文件底部 ci-gate）：
+#     被分档跳过的 job 不阻塞合并——ci-gate 对 success/skipped 放行，仅 failure/cancelled 拦截。
 on:
   # push 只保留 tag（发布验证）；master 合入由 PR CI 验证，不再在合并后重复全量。
   push:
@@ -109,7 +109,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -128,16 +128,12 @@ jobs:
       - name: Frontend unit tests
         run: npm run test
 
-      # core 纯逻辑（调度器合并/超时/重试/终止、日志解析快照、设置合并、根文件探测）。
-      # 无 Tauri/无 GUI 依赖，Linux 可跑；不运行 #[ignore] 的真实 TeX 集成测试。
-      - name: Core tests
-        run: cargo test -p latteset-core
-
-      # infra（文件系统实现 / 监视 / 设置存储 / synctex 提供者）。阶段②删掉子进程 runner 后
-      # 这里只剩不依赖 native C 链的模块，Linux 可跑。
+      # core 纯逻辑（调度器合并/超时/重试/终止、日志解析快照、设置合并、根文件探测）+
+      # infra（文件系统实现 / 监视 / 设置存储 / synctex 提供者）。合并为一次 cargo 调用共享构建；
+      # 两者均无 Tauri/无 GUI、不依赖 native C 链，Linux 可跑。
       # 真实 TeX/内嵌编译的集成用例都带 #[ignore]，默认不跑。
-      - name: Infra tests
-        run: cargo test -p latteset-infra
+      - name: Core & infra tests (Linux)
+        run: cargo test -p latteset-core -p latteset-infra
 
       # ⚠ headless（latteset-server）用例自阶段②起**不在这里跑**：server 已非可选依赖内嵌
       # Tectonic，Linux 上会去探测 pkg-config 的 C 链（R11 决策：挪到 Windows 档，不补 Linux
@@ -154,7 +150,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
