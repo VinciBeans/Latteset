@@ -1145,43 +1145,22 @@ fn run_engines(
                     unsupported_tool = Some(tool);
                 }
 
-                let mut force_rerun = false;
-                if (wants_full || quick_may_continue) && !bib_done {
-                    let aux_needing_bib = aux_files_requesting_bibtex(&shared, &aux_name);
-                    if !aux_needing_bib.is_empty() {
-                        let fresh = bib_signature(&shared, &aux_needing_bib, &bib_root);
-                        let cached = std::fs::read_to_string(&bib_sig)
-                            .ok()
-                            .and_then(|t| BibSignature::parse(&t));
-                        let all_bbls_present = aux_needing_bib.iter().all(|a| {
-                            capture_len(&shared, &a.replace(".aux", ".bbl")) > 0
-                        });
-                        if bib_pass_skippable(fresh.as_ref(), cached.as_ref(), all_bbls_present) {
-                            // 跳过的**不只是** bibtex：上游在 bib 之后无条件重跑一趟排版
-                            // （`RerunReason::Bibtex`），没有新 `.bbl` 要读就不该多跑那一趟。
-                            info!(
-                                aux = ?aux_needing_bib,
-                                "bib 趟跳过：引用集合 / `.bib` 状态与产出 `.bbl` 那次一致"
-                            );
-                            bib_done = true;
-                        } else {
-                            for aux in &aux_needing_bib {
-                                run_bibtex_pass(&mut launcher, aux, &stem, &shared)?;
-                            }
-                            // 签名记的是**产出这份 `.bbl` 的输入**；`.bib` 在编译期间不会变，
-                            // 所以用跑之前算的那份。判不出签名（`None`）时不写 ⇒ 下次照旧重跑。
-                            if let Some(sig) = &fresh {
-                                if let Err(e) = std::fs::write(&bib_sig, sig.format()) {
-                                    debug!(path = %bib_sig.display(), "写 bib 判据缓存失败（下次会多跑一次 bibtex）：{e}");
-                                }
-                            }
-                            debug!(aux = ?aux_needing_bib, passes, "bib 趟已完成");
-                            bib_done = true;
-                            // 上游 `Some(RerunReason::Bibtex)`：bib 之后**无条件**再跑一趟。
-                            force_rerun = true;
-                        }
-                    }
-                }
+                // bib 闸门（见 [`run_bib_gate`]）：跳过判定 / 跑 bibtex + 强制重跑一趟。
+                // `bib_done` 跨趟粘滞：用独立名接住再回写，不复用外层绑定（避免遮蔽）。
+                let (bib_done_next, gate_force_rerun) = run_bib_gate(
+                    &mut launcher,
+                    &shared,
+                    &stem,
+                    &aux_name,
+                    &bib_root,
+                    &bib_sig,
+                    wants_full,
+                    quick_may_continue,
+                    bib_done,
+                    passes,
+                )?;
+                bib_done = bib_done_next;
+                let force_rerun = gate_force_rerun;
 
                 if !force_rerun {
                     let now = rerun_snapshot(&shared);
@@ -1522,6 +1501,66 @@ fn run_format_pass(
         "format 已生成并落产品缓存（V-02：文件名带 bundle digest）"
     );
     Ok(())
+}
+
+/// bib 闸门：`.aux` 请求 bibtex 时，决定"跳过"还是"跑 bibtex + 强制重跑一趟"。
+///
+/// - 跳过判据：引用集合 / `.bib` 状态与产出 `.bbl` 那次一致，且 `.bbl` 都在
+///   （[`bib_pass_skippable`]）。跳过的**不只是** bibtex：上游在 bib 之后无条件重跑一趟排版
+///   （`RerunReason::Bibtex`），没有新 `.bbl` 要读就不该多跑那一趟。
+/// - 跑的路径：bib 之后**无条件**再跑一趟（`force_rerun = true`）。
+///
+/// （run_engines 原子拆分⑤：从排版循环逐字抽出，语义不变；返回 `(bib_done, force_rerun)`。）
+fn run_bib_gate(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    shared: &SharedCapture,
+    stem: &str,
+    aux_name: &str,
+    bib_root: &Path,
+    bib_sig: &Path,
+    wants_full: bool,
+    quick_may_continue: bool,
+    mut bib_done: bool,
+    passes: usize,
+) -> Result<(bool, bool), String> {
+    let mut force_rerun = false;
+    if (wants_full || quick_may_continue) && !bib_done {
+        let aux_needing_bib = aux_files_requesting_bibtex(shared, aux_name);
+        if !aux_needing_bib.is_empty() {
+            let fresh = bib_signature(shared, &aux_needing_bib, bib_root);
+            let cached = std::fs::read_to_string(bib_sig)
+                .ok()
+                .and_then(|t| BibSignature::parse(&t));
+            let all_bbls_present = aux_needing_bib.iter().all(|a| {
+                capture_len(shared, &a.replace(".aux", ".bbl")) > 0
+            });
+            if bib_pass_skippable(fresh.as_ref(), cached.as_ref(), all_bbls_present) {
+                // 跳过的**不只是** bibtex：上游在 bib 之后无条件重跑一趟排版
+                // （`RerunReason::Bibtex`），没有新 `.bbl` 要读就不该多跑那一趟。
+                info!(
+                    aux = ?aux_needing_bib,
+                    "bib 趟跳过：引用集合 / `.bib` 状态与产出 `.bbl` 那次一致"
+                );
+                bib_done = true;
+            } else {
+                for aux in &aux_needing_bib {
+                    run_bibtex_pass(launcher, aux, stem, shared)?;
+                }
+                // 签名记的是**产出这份 `.bbl` 的输入**；`.bib` 在编译期间不会变，
+                // 所以用跑之前算的那份。判不出签名（`None`）时不写 ⇒ 下次照旧重跑。
+                if let Some(sig) = &fresh {
+                    if let Err(e) = std::fs::write(bib_sig, sig.format()) {
+                        debug!(path = %bib_sig.display(), "写 bib 判据缓存失败（下次会多跑一次 bibtex）：{e}");
+                    }
+                }
+                debug!(aux = ?aux_needing_bib, passes, "bib 趟已完成");
+                bib_done = true;
+                // 上游 `Some(RerunReason::Bibtex)`：bib 之后**无条件**再跑一趟。
+                force_rerun = true;
+            }
+        }
+    }
+    Ok((bib_done, force_rerun))
 }
 
 #[async_trait]
