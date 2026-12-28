@@ -157,51 +157,16 @@ pub fn math_at(source: &str, offset: usize) -> Option<MathExpr> {
         }
 
         // ---- 正文：找开头 ----
-        if c == b'%' {
-            i = skip_comment(bytes, i);
-            continue;
-        }
-        if c == b'\\' {
-            match bytes.get(i + 1) {
-                Some(b'(') => {
-                    open = Some(Open::InlineParen { start: i });
-                    i += 2;
+        match scan_step(bytes, i) {
+            ScanStep::Enter(state, next) => {
+                if matches!(&state, Open::InlineDollar { .. }) {
+                    brace = 0;
                 }
-                Some(b'[') => {
-                    open = Some(Open::DisplayBracket { start: i });
-                    i += 2;
-                }
-                Some(b'v') if bytes[i..].starts_with(b"\\verb") => {
-                    i = skip_verb(bytes, i);
-                }
-                Some(b'b') if bytes[i..].starts_with(b"\\begin{") => {
-                    match read_env_name(bytes, i) {
-                        Some((name, after)) if DISPLAY_ENVS.contains(&name.as_str()) => {
-                            let begin = format!("\\begin{{{name}}}");
-                            let end = format!("\\end{{{name}}}");
-                            open = Some(Open::Env { start: i, name, begin, end });
-                            i = after;
-                        }
-                        Some((_, after)) => i = after,
-                        None => i += 1,
-                    }
-                }
-                _ => i = skip_control(bytes, i),
+                open = Some(state);
+                i = next;
             }
-            continue;
+            ScanStep::Skip(next) => i = next,
         }
-        if c == b'$' {
-            if bytes.get(i + 1) == Some(&b'$') {
-                open = Some(Open::DisplayDollar { start: i });
-                i += 2;
-            } else {
-                open = Some(Open::InlineDollar { start: i });
-                brace = 0;
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
     }
 
     // 走到文件末尾仍未收尾 ⇒ 不猜（见模块文档）
@@ -226,6 +191,53 @@ fn closing_end(state: &Open, bytes: &[u8], i: usize, brace: i32) -> Option<usize
             .starts_with(end.as_bytes())
             .then_some(i + end.len()),
     }
+}
+
+/// 正文扫描的一步：进入公式，或只是跳过一段 TeX 记号。
+enum ScanStep {
+    /// 进入新公式：状态 + 下一个扫描偏移。
+    Enter(Open, usize),
+    /// 跳过注释 / `\verb` / 非展示环境 / 普通转义 / 普通字符。
+    Skip(usize),
+}
+
+/// 正文中找公式开头：处理 `%` 注释、`\` 记号与 `$` 定界符。
+fn scan_step(bytes: &[u8], i: usize) -> ScanStep {
+    let c = bytes[i];
+    if c == b'%' {
+        return ScanStep::Skip(skip_comment(bytes, i));
+    }
+    if c == b'\\' {
+        return match bytes.get(i + 1) {
+            Some(b'(') => ScanStep::Enter(Open::InlineParen { start: i }, i + 2),
+            Some(b'[') => ScanStep::Enter(Open::DisplayBracket { start: i }, i + 2),
+            Some(b'v') if bytes[i..].starts_with(b"\\verb") => ScanStep::Skip(skip_verb(bytes, i)),
+            Some(b'b') if bytes[i..].starts_with(b"\\begin{") => match read_env_name(bytes, i) {
+                Some((name, after)) if DISPLAY_ENVS.contains(&name.as_str()) => {
+                    let begin = format!("\\begin{{{name}}}");
+                    let end = format!("\\end{{{name}}}");
+                    let env = Open::Env {
+                        start: i,
+                        name,
+                        begin,
+                        end,
+                    };
+                    ScanStep::Enter(env, after)
+                }
+                Some((_, after)) => ScanStep::Skip(after),
+                None => ScanStep::Skip(i + 1),
+            },
+            _ => ScanStep::Skip(skip_control(bytes, i)),
+        };
+    }
+    if c == b'$' {
+        return if bytes.get(i + 1) == Some(&b'$') {
+            ScanStep::Enter(Open::DisplayDollar { start: i }, i + 2)
+        } else {
+            ScanStep::Enter(Open::InlineDollar { start: i }, i + 1)
+        };
+    }
+    ScanStep::Skip(i + 1)
 }
 
 /// 收尾善后：定形态与正文范围、判空；空公式返回 `None`（"没有东西可排"）。
