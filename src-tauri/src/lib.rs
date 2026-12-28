@@ -206,37 +206,7 @@ pub fn run() {
                 outline: tokio::sync::Mutex::new(latteset_core::outline::OutlineCache::new()),
             });
 
-            match prewarm_inputs {
-                Some((bundle, cache)) => {
-                    let prewarm_started = std::time::Instant::now();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let outcome = latteset_tectonic::runner::prewarm_format(&bundle, &cache);
-                        let prewarm_ms = prewarm_started.elapsed().as_millis() as u64;
-                        match outcome {
-                            latteset_tectonic::runner::PrewarmOutcome::Generated => {
-                                tracing::info!(prewarm_ms, "startup 分段：首启 format 预热完成")
-                            }
-                            latteset_tectonic::runner::PrewarmOutcome::AlreadyCached => {
-                                tracing::debug!(prewarm_ms, "startup 分段：format 预热命中已有缓存")
-                            }
-                            latteset_tectonic::runner::PrewarmOutcome::SkippedNoBundle => {
-                                tracing::debug!(
-                                    prewarm_ms,
-                                    "startup 分段：没有可用的本地/已缓存 bundle，跳过预热（不联网）"
-                                )
-                            }
-                            latteset_tectonic::runner::PrewarmOutcome::Failed(msg) => {
-                                tracing::warn!(
-                                    prewarm_ms,
-                                    %msg,
-                                    "startup 分段：format 预热失败（静默：首编会自行生成）"
-                                )
-                            }
-                        }
-                    });
-                }
-                None => tracing::debug!("startup 分段：没有缓存目录，跳过 format 预热"),
-            }
+            dispatch_prewarm(prewarm_inputs);
             tracing::info!(
                 startup_ms = startup_t0.elapsed().as_millis() as u64,
                 "startup 分段：setup 末尾（后台预热已派发）"
@@ -304,6 +274,44 @@ fn spawn_cache_gc(
         });
     } else {
         tracing::debug!("没有缓存目录 ⇒ 跳过缓存 GC");
+    }
+}
+
+/// 首启 format 预热派发（T18）：对 prewarm_inputs 做 match——Some 则 spawn_blocking 后台预热、None 则跳过。
+/// 失败静默、不影响启动与首编；与用户首编的互斥在 latteset-tectonic::runner 的预热闸门（wait_for_prewarm）里。
+///
+/// src-tauri `run` 原子拆分③：自 setup 闭包逐字外提（零 app 依赖；prewarm_inputs 由调用侧传入）。
+fn dispatch_prewarm(prewarm_inputs: Option<(latteset_tectonic::BundleSource, PathBuf)>) {
+    match prewarm_inputs {
+        Some((bundle, cache)) => {
+            let prewarm_started = std::time::Instant::now();
+            tauri::async_runtime::spawn_blocking(move || {
+                let outcome = latteset_tectonic::runner::prewarm_format(&bundle, &cache);
+                let prewarm_ms = prewarm_started.elapsed().as_millis() as u64;
+                match outcome {
+                    latteset_tectonic::runner::PrewarmOutcome::Generated => {
+                        tracing::info!(prewarm_ms, "startup 分段：首启 format 预热完成")
+                    }
+                    latteset_tectonic::runner::PrewarmOutcome::AlreadyCached => {
+                        tracing::debug!(prewarm_ms, "startup 分段：format 预热命中已有缓存")
+                    }
+                    latteset_tectonic::runner::PrewarmOutcome::SkippedNoBundle => {
+                        tracing::debug!(
+                            prewarm_ms,
+                            "startup 分段：没有可用的本地/已缓存 bundle，跳过预热（不联网）"
+                        )
+                    }
+                    latteset_tectonic::runner::PrewarmOutcome::Failed(msg) => {
+                        tracing::warn!(
+                            prewarm_ms,
+                            %msg,
+                            "startup 分段：format 预热失败（静默：首编会自行生成）"
+                        )
+                    }
+                }
+            });
+        }
+        None => tracing::debug!("startup 分段：没有缓存目录，跳过 format 预热"),
     }
 }
 
