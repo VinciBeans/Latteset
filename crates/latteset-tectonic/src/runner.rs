@@ -434,6 +434,26 @@ fn run_xml_binary_requests_biber(text: &str) -> bool {
     false
 }
 
+/// 三类外部工具（biber / makeindex / glossaries）的检出：内嵌形态不跑外部工具 ⇒ 检出后
+/// **不得声称已收敛**（kind 会退回 Quick）。检出信号取上游口径：
+/// biber = `.run.xml` 里真的写 `<binary>biber</binary>`（`check_biber_requirement`），
+/// 不是只看文件存在（backend=bibtex 也写 `.run.xml`）。
+/// 多信号同时命中时取**最后一个**（与原内联三段 if 的赋值顺序一致）。
+/// （run_engines 原子拆分②：从排版循环逐字抽出，语义不变。）
+fn detect_unsupported_tools(shared: &SharedCapture, stem: &str) -> Option<&'static str> {
+    let mut tool = None;
+    if run_xml_requests_biber(shared, stem) {
+        tool = Some("biber（biblatex）");
+    }
+    if has_capture(shared, &format!("{stem}.idx")) {
+        tool = Some("makeindex（`.idx`）");
+    }
+    if has_capture(shared, &format!("{stem}.glo")) {
+        tool = Some("glossaries（`.glo`）");
+    }
+    tool
+}
+
 /// 三类外部工具的**能力边界提示**（D3①；ADR-0015 第 4 条：检出即如实说明，不静默降级）。
 ///
 /// 判据是工具自己的中间产物：`<stem>.run.xml` 里真的请求了 `<binary>biber</binary>`（biblatex）、
@@ -1166,17 +1186,11 @@ fn run_engines(
                 }
 
                 // 外部工具类（biber / makeindex / glossaries）：内嵌形态不跑外部工具 ⇒ 登记后
-                // **不得声称已收敛**（下面 kind 会退回 Quick）。检出信号取上游口径：
-                // biber = `.run.xml` 里真的写 `<binary>biber</binary>`（`check_biber_requirement`），
-                // 不是只看文件存在（backend=bibtex 也写 `.run.xml`）。
-                if run_xml_requests_biber(&shared, &stem) {
-                    unsupported_tool = Some("biber（biblatex）");
-                }
-                if has_capture(&shared, &format!("{stem}.idx")) {
-                    unsupported_tool = Some("makeindex（`.idx`）");
-                }
-                if has_capture(&shared, &format!("{stem}.glo")) {
-                    unsupported_tool = Some("glossaries（`.glo`）");
+                // **不得声称已收敛**（下面 kind 会退回 Quick）。检出信号取上游口径
+                // （见 [`detect_unsupported_tools`]）；**仅 Some 才覆盖**：保留原内联写法的
+                // "粘滞"语义（一旦检出跨趟持续，同趟内最后命中者优先）。
+                if let Some(tool) = detect_unsupported_tools(&shared, &stem) {
+                    unsupported_tool = Some(tool);
                 }
 
                 let mut force_rerun = false;
