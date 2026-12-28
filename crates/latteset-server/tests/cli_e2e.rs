@@ -271,3 +271,126 @@ fn open_without_tex_root_reports_no_root_file() {
         "目录无 .tex 时 root_file 应为 null：{v}"
     );
 }
+
+// ---- 引擎类（真编）：需可用 bundle，标 #[ignore]；跑法 `cargo test -p latteset-server --test cli_e2e -- --ignored` ----
+
+/// 真编闸门（与 `mcp_stdio.rs` 同口径）：env `LATTESET_TECTONIC_BUNDLE` → 回退工作区夹具
+/// `test_file/tectonic-bundle`（被 gitignore）。不再探测 PATH 上的 `tectonic`。
+fn bundle_fixture() -> Option<String> {
+    if let Ok(v) = std::env::var("LATTESET_TECTONIC_BUNDLE") {
+        let t = v.trim();
+        let disabled = matches!(t.to_ascii_lowercase().as_str(), "" | "none" | "off" | "0" | "false");
+        if !disabled {
+            return Some(t.to_owned());
+        }
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().ok()?;
+    let dir = repo.join("test_file/tectonic-bundle");
+    if !dir.join("SHA256SUM").is_file() {
+        return None;
+    }
+    let url = dir.to_string_lossy().replace('\\', "/");
+    let url = match url.strip_prefix("//?/") {
+        Some(stripped) => stripped.to_owned(),
+        None => url,
+    };
+    Some(format!("file:///{url}"))
+}
+
+/// 把夹具全局设置（v3）写成"用本机 bundle + 工作区缓存"——验证 CLI 子进程读设置面（而非只看环境变量）。
+/// 返回 `false` = 没有可用 bundle（调用方跳过用例）。
+fn configure_embedded(f: &Fixture) -> bool {
+    let Some(bundle) = bundle_fixture() else {
+        return false;
+    };
+    let cache = f.dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let settings = json!({
+        "schema_version": 3,
+        "compile": { "mode": "continuous", "debounce_ms": 500, "timeout_secs": 120, "new_file_wizard": true },
+        "tectonic": { "bundle": bundle, "cache_dir": cache.to_string_lossy() },
+        "ui": { "theme": "light" },
+        "notices": [],
+        "root_file": null
+    });
+    std::fs::write(f.config().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    true
+}
+
+#[test]
+#[ignore]
+fn compile_success_produces_pdf() {
+    let f = Fixture::new("compile-ok");
+    if !configure_embedded(&f) {
+        eprintln!("跳过：没有可用 bundle（设 LATTESET_TECTONIC_BUNDLE 或放 test_file/tectonic-bundle 夹具）");
+        return;
+    }
+    let (code, stdout, _err) = run_cli(&f, &["compile"]);
+    assert_eq!(code, 0, "编译成功应退出码 0");
+    let v = json_of(&stdout);
+    assert_eq!(v["ok"], json!(true));
+    let report = &v["compile"];
+    assert_eq!(report["status"], json!("success"), "{report}");
+    assert_eq!(report["engine"], json!("tectonic"), "引擎恒为 tectonic");
+    assert!(report["elapsed_ms"].as_u64().unwrap_or(0) > 0, "应有耗时读数");
+    let pdf = report["pdf_path"].as_str().expect("成功应有 pdf_path");
+    assert!(Path::new(pdf).exists(), "PDF 应存在：{pdf}");
+}
+
+#[test]
+#[ignore]
+fn compile_failure_reports_structured_errors_with_diagnosis() {
+    let f = Fixture::new("compile-fail");
+    if !configure_embedded(&f) {
+        eprintln!("跳过：没有可用 bundle");
+        return;
+    }
+    // 写坏：缺宏包 → 期望结构化错误 + 诊断（.log 权威）
+    std::fs::write(
+        f.path("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\n\\usepackage{nosuchpackagexyz}\n\\end{document}\n",
+    )
+    .unwrap();
+    let (code, stdout, _err) = run_cli(&f, &["compile"]);
+    assert_eq!(code, 1, "编译未通过应退出码 1（JSON 照常输出）");
+    let v = json_of(&stdout);
+    assert_eq!(v["ok"], json!(false));
+    let report = &v["compile"];
+    assert_eq!(report["status"], json!("failed"), "{report}");
+    let errors = report["errors"].as_array().expect("errors 应为数组");
+    assert!(!errors.is_empty(), "应有结构化错误：{report}");
+    assert!(
+        errors.iter().any(|e| e.get("diagnosis").is_some()),
+        "错误应带诊断（原因+怎么改）：{errors:?}"
+    );
+}
+
+#[test]
+#[ignore]
+fn synctex_forward_then_inverse_roundtrips() {
+    let f = Fixture::new("synctex");
+    if !configure_embedded(&f) {
+        eprintln!("跳过：没有可用 bundle");
+        return;
+    }
+    // 先编译出 PDF + synctex 数据
+    let (code, _, _) = run_cli(&f, &["compile"]);
+    assert_eq!(code, 0, "synctex 用例需先编译成功");
+    // forward：源码位置 → PDF 页/坐标
+    let (code, stdout, _err) = run_cli(&f, &["forward", "main.tex", "4"]);
+    assert_eq!(code, 0);
+    let fwd = json_of(&stdout);
+    assert_eq!(fwd["ok"], json!(true));
+    let page = fwd["page"].as_u64().expect("forward 应给页码");
+    assert!(page >= 1, "页码应 ≥ 1：{fwd}");
+    // inverse：PDF 页 → 源码位置（往返能落回某处源码即可，不钉死行号）
+    let (code, stdout, _err) = run_cli(&f, &["inverse", &page.to_string()]);
+    assert_eq!(code, 0);
+    let inv = json_of(&stdout);
+    assert_eq!(inv["ok"], json!(true), "inverse 应能定位源码：{inv}");
+    let source = &inv["source"];
+    assert!(
+        source.get("file").is_some() && source.get("line").is_some(),
+        "source 应带 file/line：{inv}"
+    );
+}
