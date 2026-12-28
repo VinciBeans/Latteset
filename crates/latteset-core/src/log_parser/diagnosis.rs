@@ -361,87 +361,17 @@ pub fn diagnose(m: &LogMessage) -> Option<Diagnosis> {
         return Some(diag);
     }
 
-    // 5) 缺文件：`.sty` / `.cls` / 其他
-    if text.contains("not found") {
-        let name = capture_quoted(text);
-        if let Some(n) = name {
-            let lower = n.to_ascii_lowercase();
-            if lower.ends_with(".sty") {
-                let pkg = base_name(&n).trim_end_matches(".sty").to_string();
-                return Some(d_missing(
-                    DiagnosisKind::MissingPackage,
-                    format!("缺少宏包文件 {n}"),
-                    format!(
-                        "Latteset 随包的是内置精简宏包集（覆盖常用文档，不是完整 TeX Live）⇒ 在「设置 → 引擎 → \
-                         宏包集来源」切到「在线完整宏包集」（需联网）后重新编译，或把 {pkg} 补进本地目录 \
-                         宏包集；若模板自带该文件（{n}），确认「打开项目」选的是模板根目录"
-                    ),
-                    n,
-                ));
-            }
-            if lower.ends_with(".cls") {
-                return Some(d_missing(
-                    DiagnosisKind::MissingClass,
-                    format!("缺少文档类文件 {n}"),
-                    format!(
-                        "Latteset 随包的是内置精简宏包集（不是完整 TeX Live）⇒ 在「设置 → 引擎 → 宏包集来源」\
-                         切到「在线完整宏包集」（需联网）后重新编译，或把 {n} 补进本地目录宏包集；\
-                         学位论文模板常自带 .cls（确认项目根目录是否正确），GitHub 源码版可能需先编译 \
-                         .ins 生成 .cls"
-                    ),
-                    n,
-                ));
-            }
-            return Some(d_missing(
-                DiagnosisKind::MissingFile,
-                format!("找不到文件 {n}"),
-                "确认该文件确实在项目内，且路径/大小写与 \\input、\\includegraphics 里写的一致；\
-                 若它来自宏包集（如模板 logo），在「设置 → 引擎 → 宏包集来源」切到「在线完整宏包集」后重编",
-                n,
-            ));
-        }
+    if let Some(diag) = missing_file_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 6) 宏包选项冲突（句式不带引号）
-    if text.contains("Option clash for package") {
-        let name = capture_option_clash_package(text).unwrap_or_else(|| "（未知）".into());
-        return Some(d(
-            DiagnosisKind::OptionClash,
-            format!("宏包 {name} 被以不同选项加载了两次"),
-            "统一两处的选项，或在文档最前面用 \\PassOptionsToPackage{选项}{宏包名} 提前声明",
-        ));
+    if let Some(diag) = option_clash_diagnosis(text) {
+        return Some(diag);
     }
-
-    // 7) 未定义控制序列
-    if text.contains("Undefined control sequence") {
-        let cmd = capture_command_after_line_marker(m.message.as_str());
-        return Some(match cmd {
-            Some(c) => d(
-                DiagnosisKind::UndefinedControlSequence,
-                format!("命令 {c} 未定义"),
-                "多为拼写错误；若拼写无误，通常是缺少提供该命令的宏包（\\usepackage{...}）",
-            ),
-            None => d(
-                DiagnosisKind::UndefinedControlSequence,
-                "存在未定义的控制序列",
-                "多为拼写错误；若拼写无误，通常是缺少提供该命令的宏包",
-            ),
-        });
+    if let Some(diag) = undefined_control_sequence_diagnosis(text, &m.message) {
+        return Some(diag);
     }
-
-    // 8) 组未闭合
-    if text.contains("File ended while scanning use of") {
-        let cmd = capture_command_after_line_marker(m.message.as_str())
-            .or_else(|| {
-                let re = regex::Regex::new(r"scanning use of \\?([A-Za-z@]+)").ok()?;
-                re.captures(text).map(|c| format!("\\{}", &c[1]))
-            })
-            .unwrap_or_else(|| "（某命令）".into());
-        return Some(d(
-            DiagnosisKind::UnclosedGroup,
-            format!("{cmd} 的参数没有闭合（缺少右花括号 }}）"),
-            "检查该命令的 { } 是否配对；宏定义或环境体里漏掉 } 也会报这条",
-        ));
+    if let Some(diag) = unclosed_group_diagnosis(text, &m.message) {
+        return Some(diag);
     }
 
     // 9) 数学模式
@@ -592,5 +522,98 @@ fn missing_font_diagnosis(text: &str) -> Option<Diagnosis> {
         format!("系统里找不到字体 \"{name}\""),
         "安装该字体，或改用随包字体（中文用 ctex 的 fontset=fandol，无需系统字体；也可换成 SimSun 等已装字体）；\
          若该字体文件来自宏包集，可在「设置 → 引擎 → 宏包集来源」切到「在线完整宏包集」后重编",
+    ))
+}
+
+/// 规则 5：缺文件：`.sty` / `.cls` / 其他。
+fn missing_file_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("not found") {
+        return None;
+    }
+    let n = capture_quoted(text)?;
+    let lower = n.to_ascii_lowercase();
+    if lower.ends_with(".sty") {
+        let pkg = base_name(&n).trim_end_matches(".sty").to_string();
+        return Some(d_missing(
+            DiagnosisKind::MissingPackage,
+            format!("缺少宏包文件 {n}"),
+            format!(
+                "Latteset 随包的是内置精简宏包集（覆盖常用文档，不是完整 TeX Live）⇒ 在「设置 → 引擎 → \
+                 宏包集来源」切到「在线完整宏包集」（需联网）后重新编译，或把 {pkg} 补进本地目录 \
+                 宏包集；若模板自带该文件（{n}），确认「打开项目」选的是模板根目录"
+            ),
+            n,
+        ));
+    }
+    if lower.ends_with(".cls") {
+        return Some(d_missing(
+            DiagnosisKind::MissingClass,
+            format!("缺少文档类文件 {n}"),
+            format!(
+                "Latteset 随包的是内置精简宏包集（不是完整 TeX Live）⇒ 在「设置 → 引擎 → 宏包集来源」\
+                 切到「在线完整宏包集」（需联网）后重新编译，或把 {n} 补进本地目录宏包集；\
+                 学位论文模板常自带 .cls（确认项目根目录是否正确），GitHub 源码版可能需先编译 \
+                 .ins 生成 .cls"
+            ),
+            n,
+        ));
+    }
+    Some(d_missing(
+        DiagnosisKind::MissingFile,
+        format!("找不到文件 {n}"),
+        "确认该文件确实在项目内，且路径/大小写与 \\input、\\includegraphics 里写的一致；\
+         若它来自宏包集（如模板 logo），在「设置 → 引擎 → 宏包集来源」切到「在线完整宏包集」后重编",
+        n,
+    ))
+}
+
+/// 规则 6：宏包选项冲突（句式不带引号）。
+fn option_clash_diagnosis(text: &str) -> Option<Diagnosis> {
+    if !text.contains("Option clash for package") {
+        return None;
+    }
+    let name = capture_option_clash_package(text).unwrap_or_else(|| "（未知）".into());
+    Some(d(
+        DiagnosisKind::OptionClash,
+        format!("宏包 {name} 被以不同选项加载了两次"),
+        "统一两处的选项，或在文档最前面用 \\PassOptionsToPackage{选项}{宏包名} 提前声明",
+    ))
+}
+
+/// 规则 7：未定义控制序列。
+fn undefined_control_sequence_diagnosis(text: &str, message: &str) -> Option<Diagnosis> {
+    if !text.contains("Undefined control sequence") {
+        return None;
+    }
+    let cmd = capture_command_after_line_marker(message);
+    Some(match cmd {
+        Some(c) => d(
+            DiagnosisKind::UndefinedControlSequence,
+            format!("命令 {c} 未定义"),
+            "多为拼写错误；若拼写无误，通常是缺少提供该命令的宏包（\\usepackage{...}）",
+        ),
+        None => d(
+            DiagnosisKind::UndefinedControlSequence,
+            "存在未定义的控制序列",
+            "多为拼写错误；若拼写无误，通常是缺少提供该命令的宏包",
+        ),
+    })
+}
+
+/// 规则 8：组未闭合。
+fn unclosed_group_diagnosis(text: &str, message: &str) -> Option<Diagnosis> {
+    if !text.contains("File ended while scanning use of") {
+        return None;
+    }
+    let cmd = capture_command_after_line_marker(message)
+        .or_else(|| {
+            let re = regex::Regex::new(r"scanning use of \\?([A-Za-z@]+)").ok()?;
+            re.captures(text).map(|c| format!("\\{}", &c[1]))
+        })
+        .unwrap_or_else(|| "（某命令）".into());
+    Some(d(
+        DiagnosisKind::UnclosedGroup,
+        format!("{cmd} 的参数没有闭合（缺少右花括号 }}）"),
+        "检查该命令的 { } 是否配对；宏定义或环境体里漏掉 } 也会报这条",
     ))
 }
