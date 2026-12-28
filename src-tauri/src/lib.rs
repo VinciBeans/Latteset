@@ -55,16 +55,7 @@ pub fn run() {
             builder.mount_events(app);
 
             // 日志：tracing（结构化）+ plugin-log 仅作通道（skip_logger）
-            #[cfg(debug_assertions)]
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::DEBUG)
-                .with_target(false)
-                .init();
-            #[cfg(not(debug_assertions))]
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::INFO)
-                .with_target(false)
-                .init();
+            init_tracing();
 
             // ---- 基础设施装配（ADR-0010：具体实现在 latteset-infra，本层只注入 trait 位）----
             let fs: Arc<dyn latteset_core::project::FileSystem> = Arc::new(TokioFs);
@@ -157,34 +148,7 @@ pub fn run() {
                 app.path().app_cache_dir().ok(),
                 shipped_bundle.clone(),
             );
-            // T16 / T22 B3 缓存 GC：启动时（此时还没有编译在跑）按"当前 digest + 最近 N"清掉旧
-            // format/data/hash。**当前 digest 由同一 bundle 解析器给出**（随包/显式/在线各自的
-            // digest；在线只读缓存、零网络）；解析不出 ⇒ `gc_cache` 整体不动（宁可不清理，也不猜）。
-            // 上限可配：LATTESET_CACHE_KEEP（默认 3，见 latteset-tectonic::cache_keep_from_env）。
-            if let Some(cache) = resource_cache.clone() {
-                let keep = latteset_tectonic::cache_keep_from_env();
-                let bundle = resource_bundle.clone();
-                std::thread::spawn(move || {
-                    let current = latteset_tectonic::current_bundle_digest(&bundle, &cache);
-                    if current.is_none() {
-                        tracing::debug!("缓存 GC：解析不出当前 bundle digest ⇒ 本次不动缓存（保守）");
-                    }
-                    let report = latteset_tectonic::gc_cache(&cache, keep, current.as_deref());
-                    if report.deleted_formats + report.deleted_data + report.deleted_hashes > 0 {
-                        tracing::info!(
-                            deleted_formats = report.deleted_formats,
-                            deleted_data = report.deleted_data,
-                            deleted_hashes = report.deleted_hashes,
-                            freed_bytes = report.freed_bytes,
-                            kept = ?report.kept_digests,
-                            current_digest = ?current,
-                            "缓存 GC 完成（保留当前 digest + 最近 N；LATTESET_CACHE_KEEP）"
-                        );
-                    }
-                });
-            } else {
-                tracing::debug!("没有缓存目录 ⇒ 跳过缓存 GC");
-            }
+            spawn_cache_gc(resource_cache.clone(), resource_bundle.clone());
             // setup 闭包不是 tokio 上下文：用 tauri 的 runtime（任何线程可用）
             let (scheduler, scheduler_task) = Scheduler::create(runner, emitter);
             tauri::async_runtime::spawn(scheduler_task.run());
@@ -242,37 +206,7 @@ pub fn run() {
                 outline: tokio::sync::Mutex::new(latteset_core::outline::OutlineCache::new()),
             });
 
-            match prewarm_inputs {
-                Some((bundle, cache)) => {
-                    let prewarm_started = std::time::Instant::now();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let outcome = latteset_tectonic::runner::prewarm_format(&bundle, &cache);
-                        let prewarm_ms = prewarm_started.elapsed().as_millis() as u64;
-                        match outcome {
-                            latteset_tectonic::runner::PrewarmOutcome::Generated => {
-                                tracing::info!(prewarm_ms, "startup 分段：首启 format 预热完成")
-                            }
-                            latteset_tectonic::runner::PrewarmOutcome::AlreadyCached => {
-                                tracing::debug!(prewarm_ms, "startup 分段：format 预热命中已有缓存")
-                            }
-                            latteset_tectonic::runner::PrewarmOutcome::SkippedNoBundle => {
-                                tracing::debug!(
-                                    prewarm_ms,
-                                    "startup 分段：没有可用的本地/已缓存 bundle，跳过预热（不联网）"
-                                )
-                            }
-                            latteset_tectonic::runner::PrewarmOutcome::Failed(msg) => {
-                                tracing::warn!(
-                                    prewarm_ms,
-                                    %msg,
-                                    "startup 分段：format 预热失败（静默：首编会自行生成）"
-                                )
-                            }
-                        }
-                    });
-                }
-                None => tracing::debug!("startup 分段：没有缓存目录，跳过 format 预热"),
-            }
+            dispatch_prewarm(prewarm_inputs);
             tracing::info!(
                 startup_ms = startup_t0.elapsed().as_millis() as u64,
                 "startup 分段：setup 末尾（后台预热已派发）"
@@ -290,6 +224,95 @@ pub fn run() {
                 );
             }
         });
+}
+
+/// 日志初始化：tracing 结构化日志（debug=DEBUG / release=INFO）；plugin-log 仅作通道（skip_logger）。
+/// src-tauri `run` 原子拆分①：自 setup 闭包逐字外提（零依赖）。
+fn init_tracing() {
+    #[cfg(debug_assertions)]
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_target(false)
+        .init();
+    #[cfg(not(debug_assertions))]
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_target(false)
+        .init();
+}
+
+/// T16 / T22 B3 缓存 GC：启动时（此时还没有编译在跑）按"当前 digest + 最近 N"清掉旧
+/// format/data/hash。**当前 digest 由同一 bundle 解析器给出**（随包/显式/在线各自的
+/// digest；在线只读缓存、零网络）；解析不出 ⇒ `gc_cache` 整体不动（宁可不清理，也不猜）。
+/// 上限可配：LATTESET_CACHE_KEEP（默认 3，见 latteset-tectonic::cache_keep_from_env）。
+///
+/// src-tauri `run` 原子拆分②：自 setup 闭包逐字外提（零 app 依赖；cache/bundle 由调用侧 clone 传入）。
+fn spawn_cache_gc(
+    resource_cache: Option<PathBuf>,
+    resource_bundle: latteset_tectonic::BundleSource,
+) {
+    if let Some(cache) = resource_cache {
+        let keep = latteset_tectonic::cache_keep_from_env();
+        let bundle = resource_bundle;
+        std::thread::spawn(move || {
+            let current = latteset_tectonic::current_bundle_digest(&bundle, &cache);
+            if current.is_none() {
+                tracing::debug!("缓存 GC：解析不出当前 bundle digest ⇒ 本次不动缓存（保守）");
+            }
+            let report = latteset_tectonic::gc_cache(&cache, keep, current.as_deref());
+            if report.deleted_formats + report.deleted_data + report.deleted_hashes > 0 {
+                tracing::info!(
+                    deleted_formats = report.deleted_formats,
+                    deleted_data = report.deleted_data,
+                    deleted_hashes = report.deleted_hashes,
+                    freed_bytes = report.freed_bytes,
+                    kept = ?report.kept_digests,
+                    current_digest = ?current,
+                    "缓存 GC 完成（保留当前 digest + 最近 N；LATTESET_CACHE_KEEP）"
+                );
+            }
+        });
+    } else {
+        tracing::debug!("没有缓存目录 ⇒ 跳过缓存 GC");
+    }
+}
+
+/// 首启 format 预热派发（T18）：对 prewarm_inputs 做 match——Some 则 spawn_blocking 后台预热、None 则跳过。
+/// 失败静默、不影响启动与首编；与用户首编的互斥在 latteset-tectonic::runner 的预热闸门（wait_for_prewarm）里。
+///
+/// src-tauri `run` 原子拆分③：自 setup 闭包逐字外提（零 app 依赖；prewarm_inputs 由调用侧传入）。
+fn dispatch_prewarm(prewarm_inputs: Option<(latteset_tectonic::BundleSource, PathBuf)>) {
+    match prewarm_inputs {
+        Some((bundle, cache)) => {
+            let prewarm_started = std::time::Instant::now();
+            tauri::async_runtime::spawn_blocking(move || {
+                let outcome = latteset_tectonic::runner::prewarm_format(&bundle, &cache);
+                let prewarm_ms = prewarm_started.elapsed().as_millis() as u64;
+                match outcome {
+                    latteset_tectonic::runner::PrewarmOutcome::Generated => {
+                        tracing::info!(prewarm_ms, "startup 分段：首启 format 预热完成")
+                    }
+                    latteset_tectonic::runner::PrewarmOutcome::AlreadyCached => {
+                        tracing::debug!(prewarm_ms, "startup 分段：format 预热命中已有缓存")
+                    }
+                    latteset_tectonic::runner::PrewarmOutcome::SkippedNoBundle => {
+                        tracing::debug!(
+                            prewarm_ms,
+                            "startup 分段：没有可用的本地/已缓存 bundle，跳过预热（不联网）"
+                        )
+                    }
+                    latteset_tectonic::runner::PrewarmOutcome::Failed(msg) => {
+                        tracing::warn!(
+                            prewarm_ms,
+                            %msg,
+                            "startup 分段：format 预热失败（静默：首编会自行生成）"
+                        )
+                    }
+                }
+            });
+        }
+        None => tracing::debug!("startup 分段：没有缓存目录，跳过 format 预热"),
+    }
 }
 
 /// specta builder：命令 + 事件（modules.md §4 契约的单一事实来源）。
