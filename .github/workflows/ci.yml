@@ -114,6 +114,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # 修复：.cargo/config.toml 把 target-dir 指到 src-tauri/target，rust-cache 默认只缓存
+          # <仓库根>/target（不读 build.target-dir）⇒ 缓存错目录、产物从未被缓存、每轮全量重编。
+          # prefix-key 一次性作废旧缓存（缓存键不含 target 目录，不 bump 则旧缓存仍被命中、新产物存不进）。
+          prefix-key: "latenseset-v3"
+          workspaces: ". -> src-tauri/target"
 
       - name: Install frontend dependencies
         run: npm ci
@@ -156,6 +162,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # 依赖图只剩一份（内嵌唯一），不再需要原库形态档的 `key: tectonic-lib`。
       - uses: Swatinem/rust-cache@v2
+        with:
+          # 修复：.cargo/config.toml 把 target-dir 指到 src-tauri/target，rust-cache 默认只缓存
+          # <仓库根>/target（不读 build.target-dir）⇒ 缓存错目录、产物从未被缓存、每轮全量重编。
+          # prefix-key 一次性作废旧缓存（缓存键不含 target 目录，不 bump 则旧缓存仍被命中、新产物存不进）。
+          prefix-key: "latenseset-v3"
+          workspaces: ". -> src-tauri/target"
 
       - name: Install frontend dependencies
         run: npm ci
@@ -316,6 +328,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # 修复：.cargo/config.toml 把 target-dir 指到 src-tauri/target，rust-cache 默认只缓存
+          # <仓库根>/target（不读 build.target-dir）⇒ 缓存错目录、产物从未被缓存、每轮全量重编。
+          # prefix-key 一次性作废旧缓存（缓存键不含 target 目录，不 bump 则旧缓存仍被命中、新产物存不进）。
+          prefix-key: "latenseset-v3"
+          workspaces: ". -> src-tauri/target"
 
       # vcpkg C 链前置：与 build-windows 共用同一 composite action（单一落点）。
       - uses: ./.github/actions/setup-vcpkg-tectonic
