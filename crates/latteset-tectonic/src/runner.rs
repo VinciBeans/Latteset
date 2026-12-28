@@ -1029,93 +1029,36 @@ fn run_engines(
     // 分阶段计时（P2 的复核证据：库形态的钱花在哪一趟）。命中 format 缓存时 format 趟为 0。
     let t_start = Instant::now();
     let mut phase_ms = (0u128, 0u128, 0u128);
-    // 是否真的收敛（决定 `Success.kind`）：闭包内赋值，收尾处读。
-    let mut converged = false;
-    let mut pass_count = 0usize;
-    // 页哈希与 A 的判定（闭包内赋值，收尾处用）：见 ⑥ 段。
-    let mut page_hashes: Vec<u64> = Vec::new();
-    let mut reuse_pdf = false;
-    // T14 基线打点：编译中预览（流式出图）累计耗时与次数（只测量，不影响闸门）。
-    let mut preview_ns: u128 = 0;
-    let mut preview_paints: u32 = 0;
-    let engine_result: Result<(), String> = {
+    // run_engines 原子拆分⑩：IIFE 闭包体逐字外提到 [`run_pipeline`]；launcher 仍在此构造，
+    // 保持 driver→launcher 借用链与 `drop(driver)` 顺序。收敛/趟数/页哈希/预览打点经
+    // [`PipelineOutputs`] 交回收尾。
+    let engine_result: Result<PipelineOutputs, String> = {
         let mut launcher = CoreBridgeLauncher::new(&mut driver, &mut status);
-        (|| -> Result<(), String> {
-            // ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
-            //    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
-            //    （run_engines 原子拆分④：分支体逐字外提到 [`run_format_pass`]，语义不变。）
-            if !format_cached {
-                run_format_pass(
-                    &mut launcher,
-                    &shared,
-                    &log_ring,
-                    &format_pass,
-                    format_target.as_deref(),
-                )?;
-            }
-            phase_ms.0 = t_start.elapsed().as_millis();
-
-            // ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）
-            //    （run_engines 原子拆分⑦：循环区逐字外提到 [`run_typeset_loop`]，语义不变；
-            //    计时打点 `phase_ms.1` 在函数内每趟更新，预览累计量随输出带回。）
-            let TypesetLoopOutputs {
-                passes,
-                stable,
-                unsupported_tool,
-                preview_ns: preview_ns_out,
-                preview_paints: preview_paints_out,
-            } = run_typeset_loop(
-                &mut launcher,
-                &name,
-                &stem,
-                &xdv_name,
-                &shared,
-                &requests,
-                &progress,
-                &pages_seen,
-                &bib_root,
-                &bib_sig,
-                wants_full,
-                &mut preview_painter,
-                &t_start,
-                &mut phase_ms,
-            )?;
-            preview_ns = preview_ns_out;
-            preview_paints = preview_paints_out;
-            if let Some(tool) = unsupported_tool {
-                warn!(stem = %stem, tool, "{}", crate::BIBER_PASS_MISSING_NOTE);
-            }
-            // 收敛支持位与 kind 的取值依据（不得虚报：有外部工具没跑、或跑满上限没稳定，
-            // 都不能说"已收敛"）。**不再要求请求是 `Full`** —— 编辑触发档在预算内跑到稳定同样算
-            // 收敛，这正是"把草稿从固定档变成判定结果"的落点。
-            converged = unsupported_tool.is_none() && stable;
-            pass_count = passes;
-            info!(
-                passes,
-                stable,
-                converged,
-                requested = ?requested_kind,
-                "库形态排版趟数"
-            );
-
-            // ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）
-            //    （run_engines 原子拆分⑥：逐字外提到 [`run_page_hashes_and_conversion`]，语义不变；
-            //    计时打点 `phase_ms.2` 留在调用侧。）
-            let (hashes, reuse) = run_page_hashes_and_conversion(
-                &mut launcher,
-                &shared,
-                &xdv_name,
-                &pdf_name,
-                &pages_cache,
-                &pdf_dst,
-                &pdf_id_cache,
-                wants_full,
-            )?;
-            page_hashes = hashes;
-            reuse_pdf = reuse;
-            phase_ms.2 = t_start.elapsed().as_millis();
-            Ok(())
-        })()
+        run_pipeline(
+            &mut launcher,
+            format_cached,
+            &shared,
+            &log_ring,
+            &format_pass,
+            format_target.as_deref(),
+            &t_start,
+            &mut phase_ms,
+            &name,
+            &stem,
+            &xdv_name,
+            &requests,
+            &progress,
+            &pages_seen,
+            &bib_root,
+            &bib_sig,
+            wants_full,
+            &mut preview_painter,
+            &pdf_name,
+            &pages_cache,
+            &pdf_dst,
+            &pdf_id_cache,
+            requested_kind,
+        )
     };
     drop(driver);
 
@@ -1139,7 +1082,14 @@ fn run_engines(
 
     match engine_result {
         // 成功路径收尾（run_engines 原子拆分⑧：逐字外提到 [`finalize_success`]，语义不变）。
-        Ok(()) => finalize_success(
+        Ok(PipelineOutputs {
+            converged,
+            pass_count,
+            page_hashes,
+            reuse_pdf,
+            preview_ns,
+            preview_paints,
+        }) => finalize_success(
             &files,
             &pdf_name,
             pdf_dst,
@@ -1390,6 +1340,125 @@ fn write_pdf_atomic(pdf: &[u8], pdf_dst: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// run_engines 原子拆分⑩：排版管线（③ format → ⑤ 排版循环 → ⑥ 转换）交给 run_engines 收尾的产出。
+/// `phase_ms` 以 `&mut` 传入（计时打点仍在管线内更新）；收敛/趟数/页哈希/预览打点随本结构交回。
+struct PipelineOutputs {
+    converged: bool,
+    pass_count: usize,
+    page_hashes: Vec<u64>,
+    reuse_pdf: bool,
+    preview_ns: u128,
+    preview_paints: u32,
+}
+
+/// ③ format → ⑤ 排版重跑循环 → ⑥ 页哈希/转换趟 的编排（run_engines 原子拆分⑩：IIFE 闭包体
+/// 逐字外提，语义不变）。launcher 由 run_engines 构造后传入，保持 driver→launcher 借用链与
+/// `drop(driver)` 顺序；依赖值多，与 [`run_engines`] 同口径加 `too_many_arguments` 豁免。
+#[allow(clippy::too_many_arguments)]
+fn run_pipeline(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    format_cached: bool,
+    shared: &SharedCapture,
+    log_ring: &Arc<Mutex<Vec<String>>>,
+    format_pass: &AtomicBool,
+    format_target: Option<&Path>,
+    t_start: &Instant,
+    phase_ms: &mut (u128, u128, u128),
+    name: &str,
+    stem: &str,
+    xdv_name: &str,
+    requests: &Arc<Mutex<Vec<String>>>,
+    progress: &Arc<dyn CompileProgress>,
+    pages_seen: &Arc<AtomicU32>,
+    bib_root: &Path,
+    bib_sig: &Path,
+    wants_full: bool,
+    preview_painter: &mut Option<crate::preview::PartialPainter>,
+    pdf_name: &str,
+    pages_cache: &Path,
+    pdf_dst: &Path,
+    pdf_id_cache: &Path,
+    requested_kind: CompileKind,
+) -> Result<PipelineOutputs, String> {
+    // ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
+    //    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
+    //    （run_engines 原子拆分④：分支体逐字外提到 [`run_format_pass`]，语义不变。）
+    if !format_cached {
+        run_format_pass(
+            launcher,
+            shared,
+            log_ring,
+            format_pass,
+            format_target,
+        )?;
+    }
+    phase_ms.0 = t_start.elapsed().as_millis();
+
+    // ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）
+    //    （run_engines 原子拆分⑦：循环区逐字外提到 [`run_typeset_loop`]，语义不变；
+    //    计时打点 `phase_ms.1` 在函数内每趟更新，预览累计量随输出带回。）
+    let TypesetLoopOutputs {
+        passes,
+        stable,
+        unsupported_tool,
+        preview_ns,
+        preview_paints,
+    } = run_typeset_loop(
+        launcher,
+        name,
+        stem,
+        xdv_name,
+        shared,
+        requests,
+        progress,
+        pages_seen,
+        bib_root,
+        bib_sig,
+        wants_full,
+        preview_painter,
+        t_start,
+        phase_ms,
+    )?;
+    if let Some(tool) = unsupported_tool {
+        warn!(stem = %stem, tool, "{}", crate::BIBER_PASS_MISSING_NOTE);
+    }
+    // 收敛支持位与 kind 的取值依据（不得虚报：有外部工具没跑、或跑满上限没稳定，
+    // 都不能说"已收敛"）。**不再要求请求是 `Full`** —— 编辑触发档在预算内跑到稳定同样算
+    // 收敛，这正是"把草稿从固定档变成判定结果"的落点。
+    let converged = unsupported_tool.is_none() && stable;
+    let pass_count = passes;
+    info!(
+        passes,
+        stable,
+        converged,
+        requested = ?requested_kind,
+        "库形态排版趟数"
+    );
+
+    // ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）
+    //    （run_engines 原子拆分⑥：逐字外提到 [`run_page_hashes_and_conversion`]，语义不变；
+    //    计时打点 `phase_ms.2` 留在调用侧。）
+    let (page_hashes, reuse_pdf) = run_page_hashes_and_conversion(
+        launcher,
+        shared,
+        xdv_name,
+        pdf_name,
+        pages_cache,
+        pdf_dst,
+        pdf_id_cache,
+        wants_full,
+    )?;
+    phase_ms.2 = t_start.elapsed().as_millis();
+    Ok(PipelineOutputs {
+        converged,
+        pass_count,
+        page_hashes,
+        reuse_pdf,
+        preview_ns,
+        preview_paints,
+    })
 }
 
 /// ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
