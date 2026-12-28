@@ -289,6 +289,25 @@ jobs:
 
       # （全量 Rust 测试已拆到并行作业 build-windows-tests，见文件尾。）
 
+      # tauri-bundler 打包时从 GitHub Releases 匿名拉 NSIS/WiX 工具（落 %LOCALAPPDATA%\tauri），
+      # 每轮联网重下；已有项目栽在 504/断连上整轮重跑。预缓存该目录 ⇒ tauri 发现工具齐了就跳过
+      # 下载，拔掉打包期对 github releases 的联网依赖。键绑 package-lock（@tauri-apps/cli 版本
+      # 决定工具版本）；刻意不带宽 restore-key，避免 tauri 升级后复用旧版本工具。路径经
+      # LOCALAPPDATA 显式解析喂给 cache：actions/cache 不展开 Windows 环境变量（~ 写法不够确定）。
+      - name: Resolve tauri tools dir
+        id: tauri-tools
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'tauri'
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "dir=$dir"
+          Write-Host "tauri tools dir: $dir"
+
+      - name: Cache tauri bundler tools (NSIS + WiX)
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.tauri-tools.outputs.dir }}
+          key: tauri-tools-v1-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       # Windows 首发平台完整打包冒烟：内嵌形态是唯一形态，与本地开发走同一个入口
       # （beforeBuildCommand 会自动跑前端 build，产物含 NSIS 安装包，ADR-0003）。
       # 真实 TeX 集成测试为 #[ignore]，不在此触发。
