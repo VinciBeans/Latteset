@@ -434,6 +434,26 @@ fn run_xml_binary_requests_biber(text: &str) -> bool {
     false
 }
 
+/// 三类外部工具（biber / makeindex / glossaries）的检出：内嵌形态不跑外部工具 ⇒ 检出后
+/// **不得声称已收敛**（kind 会退回 Quick）。检出信号取上游口径：
+/// biber = `.run.xml` 里真的写 `<binary>biber</binary>`（`check_biber_requirement`），
+/// 不是只看文件存在（backend=bibtex 也写 `.run.xml`）。
+/// 多信号同时命中时取**最后一个**（与原内联三段 if 的赋值顺序一致）。
+/// （run_engines 原子拆分②：从排版循环逐字抽出，语义不变。）
+fn detect_unsupported_tools(shared: &SharedCapture, stem: &str) -> Option<&'static str> {
+    let mut tool = None;
+    if run_xml_requests_biber(shared, stem) {
+        tool = Some("biber（biblatex）");
+    }
+    if has_capture(shared, &format!("{stem}.idx")) {
+        tool = Some("makeindex（`.idx`）");
+    }
+    if has_capture(shared, &format!("{stem}.glo")) {
+        tool = Some("glossaries（`.glo`）");
+    }
+    tool
+}
+
 /// 三类外部工具的**能力边界提示**（D3①；ADR-0015 第 4 条：检出即如实说明，不静默降级）。
 ///
 /// 判据是工具自己的中间产物：`<stem>.run.xml` 里真的请求了 `<binary>biber</binary>`（biblatex）、
@@ -930,76 +950,45 @@ fn run_engines(
     // Full = 跑到中间产物稳定。
     let wants_full = matches!(requested_kind, CompileKind::Full);
 
-    // ---- 流式出图（roadmap ㉞）：编译期把"已完成页"变成部分 PDF，写 `tmp/<stem>.preview.pdf` ----
-    // 上下文必须**在这里**组装：紧接着 `project_root`/`tmp_dir`/`cache_dir`/`cancel` 就被
-    // `TectonicIo` 与 format 缓存路径拿走了。闸门（"还会再跑一趟" + 第 1 趟够长 + 页数有涨 +
-    // 总数 ≤8）在 `preview` 模块里；这里只负责**在趟边界**调 `paint()`。
-    // `LATTESET_PREVIEW_STREAM=0` 可关（A/B 复核用：对比开/关的编译墙钟）。
-    let mut preview_painter = if crate::preview::stream_enabled() {
-        Some(crate::preview::PartialPainter::new(crate::preview::PreviewContext {
-            bundle_source: bundle_source.clone(),
-            only_cached,
-            cache_dir: cache_dir.clone(),
-            project_root: project_root.clone(),
-            tmp_dir: tmp_dir.clone(),
-            stem: stem.clone(),
-            xdv_name: xdv_name.clone(),
-            shared: shared.clone(),
-            progress: progress.clone(),
-            cancel: cancel.clone(),
-        }))
-    } else {
-        None
-    };
+    // ---- 流式出图（roadmap ㉞）：上下文须在 `TectonicIo` 拿走输入前组装；趟边界调 `paint()`
+    //      （run_engines 原子拆分⑫：逐字外提到 [`build_preview_painter`]）。----
+    let mut preview_painter = build_preview_painter(
+        &bundle_source,
+        only_cached,
+        &cache_dir,
+        &project_root,
+        &tmp_dir,
+        &stem,
+        &xdv_name,
+        &shared,
+        &progress,
+        &cancel,
+    );
 
     // T14 基线打点：prep_ms = bundle 打开（detect_bundle + digest）+ 主文件读（异步侧已计时）。
     // 只用于测量归因，不参与任何判定（语义不变）。
     let prep_started = Instant::now();
 
-    // ② bundle：`detect_bundle(source, only_cached, Some(产品缓存目录))`（§3.4 第 2 步）。
-    let mut bundle = match open_bundle(&bundle_source, only_cached, cache_dir.clone()) {
-        Ok(b) => b,
-        Err(msg) => return CompileOutcome::IoError { message: msg },
-    };
-    // ②b **bundle digest**（V-02）：format 缓存的键。取不到就显式失败 —— 不做裸名回退，
-    //    否则"换 bundle"会复用旧 format（正确性风险）。
-    let digest = match bundle.as_mut() {
-        Some(b) => match bundle_digest(&mut **b) {
-            Ok(d) => Some(d),
+    // ② bundle 打开 + ②b **bundle digest**（run_engines 原子拆分⑪：逐字外提到
+    // [`open_bundle_with_digest`]；早退改 `?`，由这里统一转成 IoError）。
+    let (bundle, digest) =
+        match open_bundle_with_digest(&bundle_source, only_cached, cache_dir.clone()) {
+            Ok(v) => v,
             Err(msg) => return CompileOutcome::IoError { message: msg },
-        },
-        None => None,
-    };
+        };
     // T14 基线打点：prep 到此结束（bundle 打开 + digest + 主文件读）。
     let prep_ms = (root_read_ns + prep_started.elapsed().as_nanos()) as f64 / 1e6;
-    // format 缓存落点先算好（在生产 `io` 之前，`cache_dir`/`digest` 还没被 move 走）：format 趟
-    // 收 dump 时要用它，与 `io.format_path` 走**同一个**函数，避免两处各拼一次名字。
-    //
-    // ⚠ 目录口径：`<缓存根>/formats/`（与 `bundles/` 并列）——这正是上游 `FormatCache` 的布局，
-    // 也解释器侧 `input_open_format` 的查找位置。先前这里用了缓存根，dump 会落到 `<缓存根>/`
-    // 而排版趟去 `<缓存根>/formats/` 找 ⇒ 报 `cannot open the format file "latex"`。
-    //
-    // **算不出不算错**：`io.format_present()` 会因此判"未命中"，真正要生成 format 时（format 趟）
-    // 才在下面显式报错——文案里说清是缺缓存目录还是缺 bundle digest（`BundleSource::None` 就是
-    // 没 digest 的那种，此时本就建不出 LaTeX format）。
-    let format_cache_dir = cache_dir.map(|d| d.join("formats"));
-    let format_target = crate::io::format_cache_path(
-        format_cache_dir.as_deref(),
-        digest.as_deref(),
-        crate::FORMAT_NAME,
-    )
-    .ok();
-    // 页哈希缓存落点（A 的判据）：**必须先算** —— `tmp_dir` 紧接着就被 `TectonicIo` 拿走了。
-    // 缓存文件名带引擎段（`ENGINE_ID`，已知债 #25）；口径定义在 core，与子进程档共用。
-    let pages_cache = latteset_core::xdv::pages_cache_path(&tmp_dir, &stem);
-    // PDF 产物身份记录（D-L4b：Full 也复用时的"磁盘 PDF 未被手改"证据）：同样必须在 `tmp_dir`
-    // 被 `TectonicIo` 拿走之前算好。
-    let pdf_id_cache = pdf_identity_cache_path(&tmp_dir, &stem);
-    // bib 判据缓存落点与 `.bib` 的解析根（同上：`project_root`/`tmp_dir` 紧接着被 `TectonicIo` 拿走）。
-    let bib_sig = bib_signature_path(&tmp_dir, &stem);
-    let bib_root = project_root.clone();
-    // ㊷ 同步数据补丁的落点（同上：`tmp_dir` 紧接着被 `TectonicIo` 拿走）：见 `crate::synctex`。
-    let mirror_dir = tmp_dir.clone();
+    // 全部落点路径在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前先算好
+    // （run_engines 原子拆分⑨：逐字外提到 [`compute_engine_paths`]，语义不变）。
+    let EnginePaths {
+        format_cache_dir,
+        format_target,
+        pages_cache,
+        pdf_id_cache,
+        bib_sig,
+        bib_root,
+        mirror_dir,
+    } = compute_engine_paths(cache_dir, &digest, &tmp_dir, &stem, &project_root);
     let mut io = TectonicIo::new(
         project_root,
         Some(tmp_dir),
@@ -1026,300 +1015,36 @@ fn run_engines(
     // 分阶段计时（P2 的复核证据：库形态的钱花在哪一趟）。命中 format 缓存时 format 趟为 0。
     let t_start = Instant::now();
     let mut phase_ms = (0u128, 0u128, 0u128);
-    // 是否真的收敛（决定 `Success.kind`）：闭包内赋值，收尾处读。
-    let mut converged = false;
-    let mut pass_count = 0usize;
-    // 页哈希与 A 的判定（闭包内赋值，收尾处用）：见 ⑥ 段。
-    let mut page_hashes: Vec<u64> = Vec::new();
-    let mut reuse_pdf = false;
-    // T14 基线打点：编译中预览（流式出图）累计耗时与次数（只测量，不影响闸门）。
-    let mut preview_ns: u128 = 0;
-    let mut preview_paints: u32 = 0;
-    let engine_result: Result<(), String> = {
+    // run_engines 原子拆分⑩：IIFE 闭包体逐字外提到 [`run_pipeline`]；launcher 仍在此构造，
+    // 保持 driver→launcher 借用链与 `drop(driver)` 顺序。收敛/趟数/页哈希/预览打点经
+    // [`PipelineOutputs`] 交回收尾。
+    let engine_result: Result<PipelineOutputs, String> = {
         let mut launcher = CoreBridgeLauncher::new(&mut driver, &mut status);
-        (|| -> Result<(), String> {
-            // ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
-            //    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
-            if !format_cached {
-                let mut init = TexEngine::default();
-                // 上游同款三件套：halt_on_error（否则 Errors 只会体现在返回值里、日志被刷掉）、
-                // initex_mode、以及显式 build_date（D-2：默认 `UNIX_EPOCH` 会把 `\today` 印成 1970）。
-                init.halt_on_error_mode(true);
-                init.initex_mode(true);
-                init.build_date(SystemTime::now());
-                // 主输入由 format 趟开关顶替（见上）；format 名传占位串；dumped 文件名由引擎按
-                // input_file_name 取名（实测 `texput.fmt`）⇒ 收集按 `*.fmt` 后缀，不按名字。
-                let outcome = init
-                    .process(&mut launcher, crate::io::FORMAT_DUMP_PLACEHOLDER, "texput")
-                    .map_err(|e| {
-                        format!(
-                            "首次编译初始化失败（生成排版格式缓存）：{e:#}。请重试；\
-                             若持续失败，检查「设置 → 引擎」的缓存目录是否可写"
-                        )
-                    })?;
-                // 上游 `driver.rs:1807-1819`：`Ok(Errors)` 也算失败 —— 先前忽略 `TexOutcome`
-                // 会把"initex 没产出 format"当成功，接着排版趟必然报一堆 Undefined control sequence。
-                if matches!(outcome, TexOutcome::Errors) {
-                    let tail = log_tail(&log_ring);
-                    return Err(format!(
-                        "首次编译初始化失败：生成排版格式缓存时 LaTeX 报错{tail}。\
-                         多为宏包集缺文件：请按错误列表处理，或在「设置 → 引擎 → 宏包集来源」\
-                         切换到「在线完整宏包集」后重试"
-                    ));
-                }
-                // 排版趟要换回用户文档作为主输入。
-                format_pass.store(false, Ordering::Relaxed);
-                // 收 dump 并落产品缓存（上游 `driver.rs:1825-1838`：遍历内存层里所有 `*.fmt`）。
-                let dumped = take_dumped_format(&shared);
-                let Some((dump_name, bytes)) = dumped else {
-                    return Err(
-                        "排版格式缓存没有产出（引擎未生成 .fmt）⇒ 已停止编译：继续只会报一串 \
-                         Undefined control sequence"
-                            .to_owned(),
-                    );
-                };
-                let target = format_target.as_ref().ok_or_else(|| {
-                    "需要生成排版格式缓存，但缓存目录不可用（未注入缓存目录或读取宏包集摘要失败）\
-                     ⇒ 不会把格式文件写进项目目录——请检查「设置 → 引擎」的缓存目录"
-                        .to_owned()
-                })?;
-                if let Some(parent) = target.parent() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        return Err(format!("创建排版格式缓存目录失败（{}）：{e}", parent.display()));
-                    }
-                }
-                if let Err(e) = std::fs::write(target, &bytes) {
-                    return Err(format!("写排版格式缓存失败（{}）：{e}", target.display()));
-                }
-                info!(
-                    dump = %dump_name,
-                    bytes = bytes.len(),
-                    path = %target.display(),
-                    "format 已生成并落产品缓存（V-02：文件名带 bundle digest）"
-                );
-            }
-            phase_ms.0 = t_start.elapsed().as_millis();
-
-            // ⑤ 排版趟（§3.4 第 4 步）。上游同款（`driver.rs:1874-1885`）：
-            //    halt_on_error（默认已是 true，显式写出来）、synctex、显式 build_date。
-            //    **D-2 / D4 纪律**：`TexEngine::default()` 的 build_date 是 `UNIX_EPOCH`
-            //    （`engine_xetex/src/lib.rs:92-96`），忘写就会把 `\today` 静默印成 1970-01-01；
-            //    库内**禁止** `build_date_from_env`（进程级全局，会污染同进程其它步骤）。
-            // ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）。
-            //
-            // 为什么必须有这个循环：`latex → bibtex → latex` **还不等于**引用解析好了 ——
-            // LaTeX 在 `\begin{document}` 读 `.aux`，而 `\bibcite`（引用编号）是**上一趟**才写进去的，
-            // 所以 `\cite` 要第三趟才解析出来（实测：第二趟读到 `.bbl` 后仍报
-            // `Citation 'knuth1984' undefined` + `Label(s) may have changed. Rerun`）。
-            // 也就是说**只有 bib 趟而没有重跑循环，等于白跑**。
-            //
-            // 趟数按请求的强度分档（与 ㉘ 的产品语义对齐）：
-            // - `Full`（首编 / 手动编译 / 空闲收敛）：跑到 rerun 相关中间产物**稳定**为止。
-            // - `Quick`（编辑触发）：**在预算内**也跑到稳定（见 `quick_pass_allowed`）；收敛就按
-            //   实际结果报 `Full` ⇒ 前端不亮「引用待更新」、也不再排一次空闲收敛。任一道闸门不过
-            //   （趟数 / 第 1 趟太慢 / 累计超预算）则停在草稿态，行为与 ㉘ 今天完全一致。
-            let aux_name = format!("{stem}.aux");
-            let mut passes = 0usize;
-            let mut bib_done = false;
-            let mut stable = false;
-            let mut unsupported_tool: Option<&'static str> = None;
-            // D3③：已上报过的页数（只增不减；超时路径也用它兜页标记证据）。
-            let mut reported_pages = 0u32;
-            // 预算只算排版循环本身：format 趟（冷缓存要生成 `.fmt`）不占编辑触发档的额度。
-            let loop_started = Instant::now();
-            // 第 1 趟的墙钟（`quick_pass_allowed` 的第二个条件：一趟就慢的文档不再多跑）。
-            let mut first_pass = Duration::ZERO;
-            loop {
-                let before = rerun_snapshot(&shared);
-                let what = if passes == 0 { "排版趟" } else { "排版趟（重跑）" };
-                run_tex_pass(&mut launcher, &name, what)?;
-                passes += 1;
-                // ⚠ **每趟都要更新**（原先只在 `passes == 1` 里赋值 ⇒ 第 2 趟及之后的时间被算进
-                //    `convert_ms`，2 趟时那个字段虚高约一倍，让人误判"转换是大头"；2026-09-17 实测
-                //    M0 夹具：2 趟报 convert=148–151、1 趟报 78–81，而两者的 XDV 完全同尺寸同内容）。
-                //    口径：`typeset_ms` = **全部**排版趟；`convert_ms` = 只有 XDV→PDF 那一次。
-                phase_ms.1 = t_start.elapsed().as_millis();
-                if passes == 1 {
-                    first_pass = loop_started.elapsed();
-                    // 上游 `driver.rs:1900-1904`：TeX 没产出预期输出文件时要**明说**（多因文档为空），
-                    // 否则错误会以"XDV→PDF 失败"的形式出现、指向错误的方向。
-                    if capture_len(&shared, &xdv_name) == 0 {
-                        return Err(format!(
-                            "排版没有产出中间文件 {xdv_name}（空文档或引擎提前停下）；引擎请求的输入：{}",
-                            summarize(&requests.lock().unwrap_or_else(|e| e.into_inner()).clone())
-                        ));
-                    }
-                }
-
-                // 编辑触发档的收敛预算：每趟算一次，bib 闸门与"还能不能再跑一趟"共用同一个判断
-                // （Full 不设这道闸门，它的上限就是下面的 `MAX_TEX_PASSES`）。
-                let quick_may_continue = quick_pass_allowed(passes, first_pass, loop_started.elapsed());
-
-                // D3③ 页进度：内嵌形态没有子进程 stdout 的 `[N]` 可扫，但捕获表里的 XDV 就是
-                // 权威页表 ⇒ 每趟收尾数一次完整页，**数值变大才发**（CompileProgress::pages 契约）。
-                // 成本 = O(XDV 字节)，与一次页哈希同量级；这里只数页、不算哈希（哈希留给收尾的 A 闸门）。
-                let pages_now = captured_pages(&shared, &xdv_name);
-                if pages_now > reported_pages {
-                    reported_pages = pages_now;
-                    progress.pages(pages_now);
-                    pages_seen.store(pages_now, Ordering::Relaxed);
-                }
-
-                // 外部工具类（biber / makeindex / glossaries）：内嵌形态不跑外部工具 ⇒ 登记后
-                // **不得声称已收敛**（下面 kind 会退回 Quick）。检出信号取上游口径：
-                // biber = `.run.xml` 里真的写 `<binary>biber</binary>`（`check_biber_requirement`），
-                // 不是只看文件存在（backend=bibtex 也写 `.run.xml`）。
-                if run_xml_requests_biber(&shared, &stem) {
-                    unsupported_tool = Some("biber（biblatex）");
-                }
-                if has_capture(&shared, &format!("{stem}.idx")) {
-                    unsupported_tool = Some("makeindex（`.idx`）");
-                }
-                if has_capture(&shared, &format!("{stem}.glo")) {
-                    unsupported_tool = Some("glossaries（`.glo`）");
-                }
-
-                let mut force_rerun = false;
-                if (wants_full || quick_may_continue) && !bib_done {
-                    let aux_needing_bib = aux_files_requesting_bibtex(&shared, &aux_name);
-                    if !aux_needing_bib.is_empty() {
-                        let fresh = bib_signature(&shared, &aux_needing_bib, &bib_root);
-                        let cached = std::fs::read_to_string(&bib_sig)
-                            .ok()
-                            .and_then(|t| BibSignature::parse(&t));
-                        let all_bbls_present = aux_needing_bib.iter().all(|a| {
-                            capture_len(&shared, &a.replace(".aux", ".bbl")) > 0
-                        });
-                        if bib_pass_skippable(fresh.as_ref(), cached.as_ref(), all_bbls_present) {
-                            // 跳过的**不只是** bibtex：上游在 bib 之后无条件重跑一趟排版
-                            // （`RerunReason::Bibtex`），没有新 `.bbl` 要读就不该多跑那一趟。
-                            info!(
-                                aux = ?aux_needing_bib,
-                                "bib 趟跳过：引用集合 / `.bib` 状态与产出 `.bbl` 那次一致"
-                            );
-                            bib_done = true;
-                        } else {
-                            for aux in &aux_needing_bib {
-                                run_bibtex_pass(&mut launcher, aux, &stem, &shared)?;
-                            }
-                            // 签名记的是**产出这份 `.bbl` 的输入**；`.bib` 在编译期间不会变，
-                            // 所以用跑之前算的那份。判不出签名（`None`）时不写 ⇒ 下次照旧重跑。
-                            if let Some(sig) = &fresh {
-                                if let Err(e) = std::fs::write(&bib_sig, sig.format()) {
-                                    debug!(path = %bib_sig.display(), "写 bib 判据缓存失败（下次会多跑一次 bibtex）：{e}");
-                                }
-                            }
-                            debug!(aux = ?aux_needing_bib, passes, "bib 趟已完成");
-                            bib_done = true;
-                            // 上游 `Some(RerunReason::Bibtex)`：bib 之后**无条件**再跑一趟。
-                            force_rerun = true;
-                        }
-                    }
-                }
-
-                if !force_rerun {
-                    let now = rerun_snapshot(&shared);
-                    if now == before {
-                        stable = true;
-                        break;
-                    }
-                    // 决策日志（roadmap ㉛）：不点名是哪个中间产物在变，"永远 2 趟"就无从查起。
-                    let changed: Vec<&str> = before
-                        .keys()
-                        .chain(now.keys())
-                        .filter(|k| before.get(*k) != now.get(*k))
-                        .map(String::as_str)
-                        .collect();
-                    debug!(passes, changed = ?changed, force = force_rerun, "重跑：中间产物仍在变");
-                }
-                if passes >= MAX_TEX_PASSES {
-                    warn!(
-                        passes,
-                        "重跑到上限仍未收敛：停在 {MAX_TEX_PASSES} 趟（引用/目录可能仍落后）"
-                    );
-                    break;
-                }
-                if !wants_full && !quick_may_continue {
-                    // ㉛ 决策日志：为什么停在草稿态（否则"编辑触发档为什么还落后一趟"无从查起）。
-                    debug!(
-                        passes,
-                        first_pass_ms = first_pass.as_millis() as u64,
-                        elapsed_ms = loop_started.elapsed().as_millis() as u64,
-                        first_pass_max_ms = QUICK_FIRST_PASS_MAX.as_millis() as u64,
-                        max_passes = QUICK_MAX_PASSES,
-                        budget_ms = QUICK_CONVERGENCE_BUDGET.as_millis() as u64,
-                        "编辑触发档不再追收敛：停在草稿态（交给 ㉘ 的空闲收敛）"
-                    );
-                    break;
-                }
-
-                // ㉞ 流式出图：走到这里 = **确定还会再跑一趟**（两个 `break` 都过了），
-                // 而这一趟刚收尾 ⇒ 引擎全局锁是空的。此刻出图既新鲜（前缀就是刚排完的那份）
-                // 又不排队、不拖慢下一趟。放在循环末尾而不是开头，正是为了这个"确定"。
-                if let Some(painter) = preview_painter.as_mut() {
-                    let paint_started = Instant::now();
-                    painter.paint(first_pass);
-                    preview_ns += paint_started.elapsed().as_nanos();
-                    preview_paints += 1;
-                }
-            }
-            if let Some(tool) = unsupported_tool {
-                warn!(stem = %stem, tool, "{}", crate::BIBER_PASS_MISSING_NOTE);
-            }
-            // 收敛支持位与 kind 的取值依据（不得虚报：有外部工具没跑、或跑满上限没稳定，
-            // 都不能说"已收敛"）。**不再要求请求是 `Full`** —— 编辑触发档在预算内跑到稳定同样算
-            // 收敛，这正是"把草稿从固定档变成判定结果"的落点。
-            converged = unsupported_tool.is_none() && stable;
-            pass_count = passes;
-            info!(
-                passes,
-                stable,
-                converged,
-                requested = ?requested_kind,
-                "库形态排版趟数"
-            );
-
-            // ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）。
-            //
-            // **必须与子进程档用同一个函数**（`latteset_core::xdv::page_hashes`）：若两套口径不同，
-            // 换形态时前端会把整篇判成"变了"（全量重绘）。所以我们**不另写解析器**，直接把捕获表里
-            // 的 XDV 字节喂给同一个函数 —— 与子进程档读 `tmp/<stem>.xdv` 拿到的是同一份数据。
-            // 这也解释了为什么这里没用 `XdvParser`：流式解析是「编译中页事件」（P5）的入口，
-            // 而 A/B/C 只要最终页表，用同一函数才能保证与子进程档**逐页可比**。
-            page_hashes = {
-                let bytes = capture_bytes(&shared, &xdv_name).unwrap_or_default();
-                latteset_core::xdv::page_hashes(&bytes)
-            };
-            let prev_pages = std::fs::read_to_string(&pages_cache)
-                .ok()
-                .and_then(|t| latteset_core::xdv::parse_pages_cache(&t));
-            // A（D-L4b）：页逐字节未变 **且** 磁盘 PDF 仍是上次产出的那一份 ⇒ 跳过转换与拷贝。
-            // - Quick（编辑触发）：一直允许（"内容没变的编辑"的快速路径）；
-            // - Full：产品已批准（2026-11-20）在同样条件下也跳过 —— 页哈希证明排版结果等价，
-            //   磁盘身份证明 PDF 未被用户手改/替换/删除，两者同时成立才复用；
-            // - `LATTESET_A_FULL=0` 可关（A/B 复核）。
-            let allow_full_reuse = !wants_full || full_reuse_enabled();
-            reuse_pdf = allow_full_reuse
-                && should_reuse_pdf(
-                    &page_hashes,
-                    prev_pages.as_deref(),
-                    pdf_unchanged_since_we_wrote_it(&pdf_dst, &pdf_id_cache),
-                );
-            if reuse_pdf {
-                info!(
-                    pages = page_hashes.len(),
-                    requested_full = wants_full,
-                    "页哈希与上次逐页相同，且磁盘 PDF 未被改动：跳过 XDV→PDF 转换与拷贝（复用现有产物）"
-                );
-            } else {
-                let mut pdf_engine = XdvipdfmxEngine::default();
-                pdf_engine
-                    .process(&mut launcher, &xdv_name, &pdf_name)
-                    .map_err(|e| format!("XDV→PDF 失败：{e:#}"))?;
-            }
-            phase_ms.2 = t_start.elapsed().as_millis();
-            Ok(())
-        })()
+        run_pipeline(
+            &mut launcher,
+            format_cached,
+            &shared,
+            &log_ring,
+            &format_pass,
+            format_target.as_deref(),
+            &t_start,
+            &mut phase_ms,
+            &name,
+            &stem,
+            &xdv_name,
+            &requests,
+            &progress,
+            &pages_seen,
+            &bib_root,
+            &bib_sig,
+            wants_full,
+            &mut preview_painter,
+            &pdf_name,
+            &pages_cache,
+            &pdf_dst,
+            &pdf_id_cache,
+            requested_kind,
+        )
     };
     drop(driver);
 
@@ -1342,136 +1067,796 @@ fn run_engines(
         .unwrap_or_default();
 
     match engine_result {
-        Ok(()) => {
-            // T14 基线打点：post_ms = PDF 原子替换 + 页哈希缓存写（成功路径收尾，不含 synctex 修补）。
-            let post_started = Instant::now();
-            // A（复用现有 PDF）时跳过拷贝：产物是上一次那一个，页哈希已证明它与本次排版逐页等价。
-            if !reuse_pdf {
-                let pdf = files.get(&pdf_name).map(Vec::as_slice).unwrap_or(&[]);
-                if pdf.is_empty() {
-                    return CompileOutcome::IoError {
-                        message: format!(
-                            "编译成功但引擎没有产出 {pdf_name}（引擎请求的输入：{}）",
-                            summarize(&requests)
-                        ),
-                    };
-                }
-                // V-05：**原子替换**（写 `{stem}.pdf.tmp` → `rename` 覆盖），失败时旧 PDF 保持完整；
-                // 与原 infra 子进程 runner（已删除）同口径。
-                let pdf_tmp = pdf_dst.with_extension("pdf.tmp");
-                if let Err(e) =
-                    std::fs::write(&pdf_tmp, pdf).and_then(|()| std::fs::rename(&pdf_tmp, &pdf_dst))
-                {
-                    // V-05：失败时清理临时文件，**旧 PDF 不被截断**（与子进程档同口径）。
-                    let _ = std::fs::remove_file(&pdf_tmp);
-                    return CompileOutcome::IoError {
-                        message: format!(
-                            "PDF 无法写入项目根（{}）：{e}（旧 PDF 未被破坏）",
-                            pdf_dst.display()
-                        ),
-                    };
-                }
-            }
-            // 页哈希缓存（A 的判据，下一轮用）：失败只记 debug —— 它只是优化判据，
-            // 不该让编译失败（最坏结果是下次多转换一次）。
-            if let Some(body) = latteset_core::xdv::format_pages_cache(&page_hashes) {
-                if let Err(e) = std::fs::write(&pages_cache, body) {
-                    debug!(path = %pages_cache.display(), "写页哈希缓存失败（下次会多转换一次）：{e}");
-                }
-            }
-            // D-L4b：记下**本次写出的** PDF 身份（复用路径不写：磁盘 PDF 没变，记录继续有效）。
-            // 失败只记 debug：最坏结果是下一轮保守转换一次，不该让编译失败。
-            if !reuse_pdf {
-                match pdf_identity(&pdf_dst) {
-                    Some(id) => {
-                        if let Err(e) = std::fs::write(&pdf_id_cache, format_pdf_identity(&id)) {
-                            debug!(path = %pdf_id_cache.display(), "写 PDF 身份记录失败（下次会多转换一次）：{e}");
-                        }
-                    }
-                    None => debug!(path = %pdf_dst.display(), "取 PDF 身份失败（下次会多转换一次）"),
-                }
-            }
-            let post_ms = post_started.elapsed().as_nanos() as f64 / 1e6;
-            debug!(
-                pages = page_hashes.len(),
-                reused_pdf = reuse_pdf,
-                log_bytes = log_text.len(),
-                input_requests = requests.len(),
-                "库形态编译完成（页哈希 = 与子进程档同一函数产出）"
-            );
-            // 分阶段耗时（命中缓存时 format_ms = 0）：P2/P4 复核用的一行证据。
-            let (n_ram, n_mem, n_disk, n_bundle, n_miss) = request_counts(&requests);
-            // LIB-2 的两段（我们 I/O 层能看到的）：bundle 读 + format 文件读。
-            let (bundle_ns, bundle_n, format_ns) = {
-                let c = shared.lock().unwrap_or_else(|e| e.into_inner());
-                (c.bundle_read_ns, c.bundle_read_n, c.format_read_ns)
-            };
-            info!(
-                format_ms = phase_ms.0,
-                typeset_ms = phase_ms.1.saturating_sub(phase_ms.0),
-                convert_ms = phase_ms.2.saturating_sub(phase_ms.1),
-                engine_total_ms = phase_ms.2,
-                format_cached,
-                passes = pass_count,
-                pages = page_hashes.len(),
-                reused_pdf = reuse_pdf,
-                // T14 基线打点（只测量，不参与判定）：
-                // prep_ms = bundle 打开 + 主文件读；post_ms = PDF 原子替换 + 页哈希缓存写；
-                // preview_ms = 编译中流式出图累计耗时（计入 typeset 窗口内）。
-                prep_ms = prep_ms,
-                post_ms = post_ms,
-                preview_ms = preview_ns as f64 / 1e6,
-                preview_paints = preview_paints,
-                req_ram = n_ram,
-                req_mem = n_mem,
-                req_disk = n_disk,
-                req_bundle = n_bundle,
-                req_miss = n_miss,
-                bundle_read_ms = bundle_ns as f64 / 1e6,
-                bundle_read_n = bundle_n,
-                format_read_ms = format_ns as f64 / 1e6,
-                "库形态分阶段耗时"
-            );
-            // D3① 外部工具类能力边界提示（ADR-0015 第 4 条：检出即如实说明、不静默降级）。
-            // 契约：`CompileProgress::notice` **只在成功路径**发（失败路径走 `errors`）。
-            for msg in external_tool_notices(&shared, &stem) {
-                debug!("编译成功但需要用户注意：外部工具能力边界提示");
-                progress.notice(msg);
-            }
-            CompileOutcome::Success {
-                pdf_path: pdf_dst,
-                // V-04：**按实际做到的事报**（先前固定报 `Full` 是错的 —— 会让 ㉘ 的
-                // "引用待更新"/`draft` 语义失效）：
-                // - 中间产物已稳定 ⇒ `Full`（**含编辑触发档在预算内收敛的情形**：那正是我们要的
-                //   "编辑后直接就是正确结果"，前端据此不亮提示、也不排空闲收敛）；
-                // - 否则（预算用尽、或文档要外部工具而我们跑不了）⇒ `Quick`，
-                //   由 ㉘ 的「引用待更新」+ 空闲收敛兜底。
-                kind: if converged { CompileKind::Full } else { CompileKind::Quick },
-                // 页级复用 A/B/C 的输入：同一份 XDV 数据（子进程档共用过同一函数，已删除）。
-                // 空表仍然只表示"无法判定"（XDV 缺失/损坏），前端按保守全量刷新。
-                page_hashes,
-            }
+        // 成功路径收尾（run_engines 原子拆分⑧：逐字外提到 [`finalize_success`]，语义不变）。
+        Ok(PipelineOutputs {
+            converged,
+            pass_count,
+            page_hashes,
+            reuse_pdf,
+            preview_ns,
+            preview_paints,
+        }) => finalize_success(
+            &files,
+            &pdf_name,
+            pdf_dst,
+            &requests,
+            page_hashes,
+            reuse_pdf,
+            &pages_cache,
+            &pdf_id_cache,
+            &log_text,
+            phase_ms,
+            format_cached,
+            pass_count,
+            prep_ms,
+            preview_ns,
+            preview_paints,
+            &shared,
+            &stem,
+            &progress,
+            converged,
+        ),
+        Err(msg) => finalize_failure(msg, &log_text, &requests, &project_root_for_hints, &log_ring),
+    }
+}
+
+/// ---- 流式出图（roadmap ㉞）：编译期把"已完成页"变成部分 PDF，写 `tmp/<stem>.preview.pdf` ----
+/// 上下文必须在 `project_root`/`tmp_dir`/`cache_dir`/`cancel` 被 `TectonicIo` 与 format 缓存路径
+/// 拿走之前组装（run_engines 在 setup 阶段调本函数）。闸门（"还会再跑一趟" + 第 1 趟够长 +
+/// 页数有涨 + 总数 ≤8）在 `preview` 模块里；这里只负责组装，趟边界调 `paint()`。
+/// `LATTESET_PREVIEW_STREAM=0` 可关（A/B 复核用：对比开/关的编译墙钟）。
+/// （run_engines 原子拆分⑫：逐字外提，语义不变；依赖值多，加 `too_many_arguments` 豁免。）
+#[allow(clippy::too_many_arguments)]
+fn build_preview_painter(
+    bundle_source: &BundleSource,
+    only_cached: bool,
+    cache_dir: &Option<PathBuf>,
+    project_root: &Path,
+    tmp_dir: &Path,
+    stem: &str,
+    xdv_name: &str,
+    shared: &SharedCapture,
+    progress: &Arc<dyn CompileProgress>,
+    cancel: &Arc<AtomicBool>,
+) -> Option<crate::preview::PartialPainter> {
+    if !crate::preview::stream_enabled() {
+        return None;
+    }
+    Some(crate::preview::PartialPainter::new(crate::preview::PreviewContext {
+        bundle_source: bundle_source.clone(),
+        only_cached,
+        cache_dir: cache_dir.clone(),
+        project_root: project_root.to_path_buf(),
+        tmp_dir: tmp_dir.to_path_buf(),
+        stem: stem.to_owned(),
+        xdv_name: xdv_name.to_owned(),
+        shared: shared.clone(),
+        progress: progress.clone(),
+        cancel: cancel.clone(),
+    }))
+}
+
+/// ② bundle 打开（§3.4 第 2 步）+ ②b **bundle digest**（V-02）。
+/// （run_engines 原子拆分⑪：从 run_engines 逐字外提，语义不变；两处早退改 `?`，
+///   由调用侧统一转成 `CompileOutcome::IoError`。）
+fn open_bundle_with_digest(
+    bundle_source: &BundleSource,
+    only_cached: bool,
+    cache_dir: Option<PathBuf>,
+) -> Result<(Option<Box<dyn Bundle>>, Option<String>), String> {
+    // ② bundle：`detect_bundle(source, only_cached, Some(产品缓存目录))`（§3.4 第 2 步）。
+    let mut bundle = open_bundle(bundle_source, only_cached, cache_dir)?;
+    // ②b **bundle digest**（V-02）：format 缓存的键。取不到就显式失败 —— 不做裸名回退，
+    //    否则"换 bundle"会复用旧 format（正确性风险）。
+    let digest = match bundle.as_mut() {
+        Some(b) => Some(bundle_digest(&mut **b)?),
+        None => None,
+    };
+    Ok((bundle, digest))
+}
+
+/// run_engines 原子拆分⑨：在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前，
+/// 先把全部落点路径算好（format 缓存 / 页哈希缓存 / PDF 身份 / bib 判据 / 同步镜像）。
+/// 语义与逐字外提前完全一致；`cache_dir` 按值传入（原本就被 `.map` 消费），其余按借传入。
+struct EnginePaths {
+    format_cache_dir: Option<PathBuf>,
+    format_target: Option<PathBuf>,
+    pages_cache: PathBuf,
+    pdf_id_cache: PathBuf,
+    bib_sig: PathBuf,
+    bib_root: PathBuf,
+    mirror_dir: PathBuf,
+}
+
+fn compute_engine_paths(
+    cache_dir: Option<PathBuf>,
+    digest: &Option<String>,
+    tmp_dir: &Path,
+    stem: &str,
+    project_root: &Path,
+) -> EnginePaths {
+    // format 缓存落点先算好（在生产 `io` 之前，`cache_dir`/`digest` 还没被 move 走）：format 趟
+    // 收 dump 时要用它，与 `io.format_path` 走**同一个**函数，避免两处各拼一次名字。
+    //
+    // ⚠ 目录口径：`<缓存根>/formats/`（与 `bundles/` 并列）——这正是上游 `FormatCache` 的布局，
+    // 也解释器侧 `input_open_format` 的查找位置。先前这里用了缓存根，dump 会落到 `<缓存根>/`
+    // 而排版趟去 `<缓存根>/formats/` 找 ⇒ 报 `cannot open the format file "latex"`。
+    //
+    // **算不出不算错**：`io.format_present()` 会因此判"未命中"，真正要生成 format 时（format 趟）
+    // 才在下面显式报错——文案里说清是缺缓存目录还是缺 bundle digest（`BundleSource::None` 就是
+    // 没 digest 的那种，此时本就建不出 LaTeX format）。
+    let format_cache_dir = cache_dir.map(|d| d.join("formats"));
+    let format_target = crate::io::format_cache_path(
+        format_cache_dir.as_deref(),
+        digest.as_deref(),
+        crate::FORMAT_NAME,
+    )
+    .ok();
+    // 页哈希缓存落点（A 的判据）：**必须先算** —— `tmp_dir` 紧接着就被 `TectonicIo` 拿走了。
+    // 缓存文件名带引擎段（`ENGINE_ID`，已知债 #25）；口径定义在 core，与子进程档共用。
+    let pages_cache = latteset_core::xdv::pages_cache_path(tmp_dir, stem);
+    // PDF 产物身份记录（D-L4b：Full 也复用时的"磁盘 PDF 未被手改"证据）：同样必须在 `tmp_dir`
+    // 被 `TectonicIo` 拿走之前算好。
+    let pdf_id_cache = pdf_identity_cache_path(tmp_dir, stem);
+    // bib 判据缓存落点与 `.bib` 的解析根（同上：`project_root`/`tmp_dir` 紧接着被 `TectonicIo` 拿走）。
+    let bib_sig = bib_signature_path(tmp_dir, stem);
+    let bib_root = project_root.to_path_buf();
+    // ㊷ 同步数据补丁的落点（同上：`tmp_dir` 紧接着被 `TectonicIo` 拿走）：见 `crate::synctex`。
+    let mirror_dir = tmp_dir.to_path_buf();
+    EnginePaths {
+        format_cache_dir,
+        format_target,
+        pages_cache,
+        pdf_id_cache,
+        bib_sig,
+        bib_root,
+        mirror_dir,
+    }
+}
+
+/// 判据 4：失败不静默——优先给结构化错误列表（`.log` 是权威），否则 IoError + 输入请求证据。
+/// D7：源码版模板提示（`.ins`/`.dtx`）在失败路径保留阶段①语义，不静默丢。
+/// （run_engines 原子拆分①：从 Err 分支逐字抽出，语义不变。）
+fn finalize_failure(
+    msg: String,
+    log_text: &str,
+    requests: &[String],
+    project_root: &Path,
+    log_ring: &Arc<Mutex<Vec<String>>>,
+) -> CompileOutcome {
+    let errors = enrich_source_release_hints(entries_from_log(log_text, true), project_root);
+    if !errors.is_empty() {
+        debug!(count = errors.len(), "库形态失败：已从 I/O 层捕获的 .log 解析出错误条目");
+        CompileOutcome::ContentError { errors }
+    } else {
+        let ring = log_ring.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tail: Vec<String> = ring.iter().rev().take(5).cloned().collect();
+        CompileOutcome::IoError {
+            message: format!(
+                "{msg}；引擎请求的输入：{}；引擎日志尾部：{}",
+                summarize(requests),
+                if tail.is_empty() { "（无）".to_owned() } else { tail.join(" | ") }
+            ),
         }
-        Err(msg) => {
-            // 判据 4：失败不静默——优先给结构化错误列表（`.log` 是权威），否则 IoError + 输入请求证据。
-            // D7：源码版模板提示（`.ins`/`.dtx`）在失败路径保留阶段①语义，不静默丢。
-            let errors = enrich_source_release_hints(entries_from_log(&log_text, true), &project_root_for_hints);
-            if !errors.is_empty() {
-                debug!(count = errors.len(), "库形态失败：已从 I/O 层捕获的 .log 解析出错误条目");
-                CompileOutcome::ContentError { errors }
-            } else {
-                let ring = log_ring.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let tail: Vec<String> = ring.iter().rev().take(5).cloned().collect();
-                CompileOutcome::IoError {
-                    message: format!(
-                        "{msg}；引擎请求的输入：{}；引擎日志尾部：{}",
-                        summarize(&requests),
-                        if tail.is_empty() { "（无）".to_owned() } else { tail.join(" | ") }
-                    ),
+    }
+}
+
+/// 成功路径收尾（§3.4 第 9 步）：PDF 原子替换 + 页哈希/PDF 身份缓存写 + 分阶段耗时日志
+/// + 外部工具能力边界提示 → `CompileOutcome::Success`。
+/// （run_engines 原子拆分⑧：从 Ok 分支逐字抽出，语义不变；`pdf_dst`/`page_hashes` 按值传入、
+///   末尾移入 `Success`。依赖值多，与 [`run_engines`] 同口径加 `too_many_arguments` 豁免。）
+#[allow(clippy::too_many_arguments)]
+fn finalize_success(
+    files: &HashMap<String, Vec<u8>>,
+    pdf_name: &str,
+    pdf_dst: PathBuf,
+    requests: &[String],
+    page_hashes: Vec<u64>,
+    reuse_pdf: bool,
+    pages_cache: &Path,
+    pdf_id_cache: &Path,
+    log_text: &str,
+    phase_ms: (u128, u128, u128),
+    format_cached: bool,
+    pass_count: usize,
+    prep_ms: f64,
+    preview_ns: u128,
+    preview_paints: u32,
+    shared: &SharedCapture,
+    stem: &str,
+    progress: &Arc<dyn CompileProgress>,
+    converged: bool,
+) -> CompileOutcome {
+    // T14 基线打点：post_ms = PDF 原子替换 + 页哈希缓存写（成功路径收尾，不含 synctex 修补）。
+    let post_started = Instant::now();
+    // A（复用现有 PDF）时跳过拷贝：产物是上一次那一个，页哈希已证明它与本次排版逐页等价。
+    if !reuse_pdf {
+        let pdf = files.get(pdf_name).map(Vec::as_slice).unwrap_or(&[]);
+        if pdf.is_empty() {
+            return CompileOutcome::IoError {
+                message: format!(
+                    "编译成功但引擎没有产出 {pdf_name}（引擎请求的输入：{}）",
+                    summarize(requests)
+                ),
+            };
+        }
+        // V-05：原子替换（见 [`write_pdf_atomic`]）；失败时旧 PDF 保持完整。
+        if let Err(message) = write_pdf_atomic(pdf, &pdf_dst) {
+            return CompileOutcome::IoError { message };
+        }
+    }
+    // 页哈希缓存（A 的判据，下一轮用）：失败只记 debug —— 它只是优化判据，
+    // 不该让编译失败（最坏结果是下次多转换一次）。
+    if let Some(body) = latteset_core::xdv::format_pages_cache(&page_hashes) {
+        if let Err(e) = std::fs::write(&pages_cache, body) {
+            debug!(path = %pages_cache.display(), "写页哈希缓存失败（下次会多转换一次）：{e}");
+        }
+    }
+    // D-L4b：记下**本次写出的** PDF 身份（复用路径不写：磁盘 PDF 没变，记录继续有效）。
+    // 失败只记 debug：最坏结果是下一轮保守转换一次，不该让编译失败。
+    if !reuse_pdf {
+        match pdf_identity(&pdf_dst) {
+            Some(id) => {
+                if let Err(e) = std::fs::write(&pdf_id_cache, format_pdf_identity(&id)) {
+                    debug!(path = %pdf_id_cache.display(), "写 PDF 身份记录失败（下次会多转换一次）：{e}");
                 }
+            }
+            None => debug!(path = %pdf_dst.display(), "取 PDF 身份失败（下次会多转换一次）"),
+        }
+    }
+    let post_ms = post_started.elapsed().as_nanos() as f64 / 1e6;
+    debug!(
+        pages = page_hashes.len(),
+        reused_pdf = reuse_pdf,
+        log_bytes = log_text.len(),
+        input_requests = requests.len(),
+        "库形态编译完成（页哈希 = 与子进程档同一函数产出）"
+    );
+    // 分阶段耗时（命中缓存时 format_ms = 0）：P2/P4 复核用的一行证据。
+    let (n_ram, n_mem, n_disk, n_bundle, n_miss) = request_counts(requests);
+    // LIB-2 的两段（我们 I/O 层能看到的）：bundle 读 + format 文件读。
+    let (bundle_ns, bundle_n, format_ns) = {
+        let c = shared.lock().unwrap_or_else(|e| e.into_inner());
+        (c.bundle_read_ns, c.bundle_read_n, c.format_read_ns)
+    };
+    info!(
+        format_ms = phase_ms.0,
+        typeset_ms = phase_ms.1.saturating_sub(phase_ms.0),
+        convert_ms = phase_ms.2.saturating_sub(phase_ms.1),
+        engine_total_ms = phase_ms.2,
+        format_cached,
+        passes = pass_count,
+        pages = page_hashes.len(),
+        reused_pdf = reuse_pdf,
+        // T14 基线打点（只测量，不参与判定）：
+        // prep_ms = bundle 打开 + 主文件读；post_ms = PDF 原子替换 + 页哈希缓存写；
+        // preview_ms = 编译中流式出图累计耗时（计入 typeset 窗口内）。
+        prep_ms = prep_ms,
+        post_ms = post_ms,
+        preview_ms = preview_ns as f64 / 1e6,
+        preview_paints = preview_paints,
+        req_ram = n_ram,
+        req_mem = n_mem,
+        req_disk = n_disk,
+        req_bundle = n_bundle,
+        req_miss = n_miss,
+        bundle_read_ms = bundle_ns as f64 / 1e6,
+        bundle_read_n = bundle_n,
+        format_read_ms = format_ns as f64 / 1e6,
+        "库形态分阶段耗时"
+    );
+    // D3① 外部工具类能力边界提示（ADR-0015 第 4 条：检出即如实说明、不静默降级）。
+    // 契约：`CompileProgress::notice` **只在成功路径**发（失败路径走 `errors`）。
+    for msg in external_tool_notices(shared, stem) {
+        debug!("编译成功但需要用户注意：外部工具能力边界提示");
+        progress.notice(msg);
+    }
+    CompileOutcome::Success {
+        pdf_path: pdf_dst,
+        // V-04：**按实际做到的事报**（先前固定报 `Full` 是错的 —— 会让 ㉘ 的
+        // "引用待更新"/`draft` 语义失效）：
+        // - 中间产物已稳定 ⇒ `Full`（**含编辑触发档在预算内收敛的情形**：那正是我们要的
+        //   "编辑后直接就是正确结果"，前端据此不亮提示、也不排空闲收敛）；
+        // - 否则（预算用尽、或文档要外部工具而我们跑不了）⇒ `Quick`，
+        //   由 ㉘ 的「引用待更新」+ 空闲收敛兜底。
+        kind: if converged { CompileKind::Full } else { CompileKind::Quick },
+        // 页级复用 A/B/C 的输入：同一份 XDV 数据（子进程档共用过同一函数，已删除）。
+        // 空表仍然只表示"无法判定"（XDV 缺失/损坏），前端按保守全量刷新。
+        page_hashes,
+    }
+}
+
+/// V-05：**原子替换**（写 `{stem}.pdf.tmp` → `rename` 覆盖），失败时旧 PDF 保持完整；
+/// 与原 infra 子进程 runner（已删除）同口径：失败时清理临时文件，**旧 PDF 不被截断**。
+/// （run_engines 原子拆分③：从成功收尾逐字抽出，语义不变。）
+fn write_pdf_atomic(pdf: &[u8], pdf_dst: &Path) -> Result<(), String> {
+    let pdf_tmp = pdf_dst.with_extension("pdf.tmp");
+    if let Err(e) =
+        std::fs::write(&pdf_tmp, pdf).and_then(|()| std::fs::rename(&pdf_tmp, &pdf_dst))
+    {
+        let _ = std::fs::remove_file(&pdf_tmp);
+        return Err(format!(
+            "PDF 无法写入项目根（{}）：{e}（旧 PDF 未被破坏）",
+            pdf_dst.display()
+        ));
+    }
+    Ok(())
+}
+
+/// run_engines 原子拆分⑩：排版管线（③ format → ⑤ 排版循环 → ⑥ 转换）交给 run_engines 收尾的产出。
+/// `phase_ms` 以 `&mut` 传入（计时打点仍在管线内更新）；收敛/趟数/页哈希/预览打点随本结构交回。
+struct PipelineOutputs {
+    converged: bool,
+    pass_count: usize,
+    page_hashes: Vec<u64>,
+    reuse_pdf: bool,
+    preview_ns: u128,
+    preview_paints: u32,
+}
+
+/// ③ format → ⑤ 排版重跑循环 → ⑥ 页哈希/转换趟 的编排（run_engines 原子拆分⑩：IIFE 闭包体
+/// 逐字外提，语义不变）。launcher 由 run_engines 构造后传入，保持 driver→launcher 借用链与
+/// `drop(driver)` 顺序；依赖值多，与 [`run_engines`] 同口径加 `too_many_arguments` 豁免。
+#[allow(clippy::too_many_arguments)]
+fn run_pipeline(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    format_cached: bool,
+    shared: &SharedCapture,
+    log_ring: &Arc<Mutex<Vec<String>>>,
+    format_pass: &AtomicBool,
+    format_target: Option<&Path>,
+    t_start: &Instant,
+    phase_ms: &mut (u128, u128, u128),
+    name: &str,
+    stem: &str,
+    xdv_name: &str,
+    requests: &Arc<Mutex<Vec<String>>>,
+    progress: &Arc<dyn CompileProgress>,
+    pages_seen: &Arc<AtomicU32>,
+    bib_root: &Path,
+    bib_sig: &Path,
+    wants_full: bool,
+    preview_painter: &mut Option<crate::preview::PartialPainter>,
+    pdf_name: &str,
+    pages_cache: &Path,
+    pdf_dst: &Path,
+    pdf_id_cache: &Path,
+    requested_kind: CompileKind,
+) -> Result<PipelineOutputs, String> {
+    // ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
+    //    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
+    //    （run_engines 原子拆分④：分支体逐字外提到 [`run_format_pass`]，语义不变。）
+    if !format_cached {
+        run_format_pass(
+            launcher,
+            shared,
+            log_ring,
+            format_pass,
+            format_target,
+        )?;
+    }
+    phase_ms.0 = t_start.elapsed().as_millis();
+
+    // ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）
+    //    （run_engines 原子拆分⑦：循环区逐字外提到 [`run_typeset_loop`]，语义不变；
+    //    计时打点 `phase_ms.1` 在函数内每趟更新，预览累计量随输出带回。）
+    let TypesetLoopOutputs {
+        passes,
+        stable,
+        unsupported_tool,
+        preview_ns,
+        preview_paints,
+    } = run_typeset_loop(
+        launcher,
+        name,
+        stem,
+        xdv_name,
+        shared,
+        requests,
+        progress,
+        pages_seen,
+        bib_root,
+        bib_sig,
+        wants_full,
+        preview_painter,
+        t_start,
+        phase_ms,
+    )?;
+    if let Some(tool) = unsupported_tool {
+        warn!(stem = %stem, tool, "{}", crate::BIBER_PASS_MISSING_NOTE);
+    }
+    // 收敛支持位与 kind 的取值依据（不得虚报：有外部工具没跑、或跑满上限没稳定，
+    // 都不能说"已收敛"）。**不再要求请求是 `Full`** —— 编辑触发档在预算内跑到稳定同样算
+    // 收敛，这正是"把草稿从固定档变成判定结果"的落点。
+    let converged = unsupported_tool.is_none() && stable;
+    let pass_count = passes;
+    info!(
+        passes,
+        stable,
+        converged,
+        requested = ?requested_kind,
+        "库形态排版趟数"
+    );
+
+    // ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）
+    //    （run_engines 原子拆分⑥：逐字外提到 [`run_page_hashes_and_conversion`]，语义不变；
+    //    计时打点 `phase_ms.2` 留在调用侧。）
+    let (page_hashes, reuse_pdf) = run_page_hashes_and_conversion(
+        launcher,
+        shared,
+        xdv_name,
+        pdf_name,
+        pages_cache,
+        pdf_dst,
+        pdf_id_cache,
+        wants_full,
+    )?;
+    phase_ms.2 = t_start.elapsed().as_millis();
+    Ok(PipelineOutputs {
+        converged,
+        pass_count,
+        page_hashes,
+        reuse_pdf,
+        preview_ns,
+        preview_paints,
+    })
+}
+
+/// ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
+///    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
+/// （run_engines 原子拆分④：从 format 分支逐字抽出，语义不变。）
+fn run_format_pass(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    shared: &SharedCapture,
+    log_ring: &Arc<Mutex<Vec<String>>>,
+    format_pass: &AtomicBool,
+    format_target: Option<&Path>,
+) -> Result<(), String> {
+    let mut init = TexEngine::default();
+    // 上游同款三件套：halt_on_error（否则 Errors 只会体现在返回值里、日志被刷掉）、
+    // initex_mode、以及显式 build_date（D-2：默认 `UNIX_EPOCH` 会把 `\today` 印成 1970）。
+    init.halt_on_error_mode(true);
+    init.initex_mode(true);
+    init.build_date(SystemTime::now());
+    // 主输入由 format 趟开关顶替（见上）；format 名传占位串；dumped 文件名由引擎按
+    // input_file_name 取名（实测 `texput.fmt`）⇒ 收集按 `*.fmt` 后缀，不按名字。
+    let outcome = init
+        .process(launcher, crate::io::FORMAT_DUMP_PLACEHOLDER, "texput")
+        .map_err(|e| {
+            format!(
+                "首次编译初始化失败（生成排版格式缓存）：{e:#}。请重试；\
+                 若持续失败，检查「设置 → 引擎」的缓存目录是否可写"
+            )
+        })?;
+    // 上游 `driver.rs:1807-1819`：`Ok(Errors)` 也算失败 —— 先前忽略 `TexOutcome`
+    // 会把"initex 没产出 format"当成功，接着排版趟必然报一堆 Undefined control sequence。
+    if matches!(outcome, TexOutcome::Errors) {
+        let tail = log_tail(log_ring);
+        return Err(format!(
+            "首次编译初始化失败：生成排版格式缓存时 LaTeX 报错{tail}。\
+             多为宏包集缺文件：请按错误列表处理，或在「设置 → 引擎 → 宏包集来源」\
+             切换到「在线完整宏包集」后重试"
+        ));
+    }
+    // 排版趟要换回用户文档作为主输入。
+    format_pass.store(false, Ordering::Relaxed);
+    // 收 dump 并落产品缓存（上游 `driver.rs:1825-1838`：遍历内存层里所有 `*.fmt`）。
+    let dumped = take_dumped_format(shared);
+    let Some((dump_name, bytes)) = dumped else {
+        return Err(
+            "排版格式缓存没有产出（引擎未生成 .fmt）⇒ 已停止编译：继续只会报一串 \
+             Undefined control sequence"
+                .to_owned(),
+        );
+    };
+    let target = format_target.ok_or_else(|| {
+        "需要生成排版格式缓存，但缓存目录不可用（未注入缓存目录或读取宏包集摘要失败）\
+         ⇒ 不会把格式文件写进项目目录——请检查「设置 → 引擎」的缓存目录"
+            .to_owned()
+    })?;
+    if let Some(parent) = target.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return Err(format!("创建排版格式缓存目录失败（{}）：{e}", parent.display()));
+        }
+    }
+    if let Err(e) = std::fs::write(target, &bytes) {
+        return Err(format!("写排版格式缓存失败（{}）：{e}", target.display()));
+    }
+    info!(
+        dump = %dump_name,
+        bytes = bytes.len(),
+        path = %target.display(),
+        "format 已生成并落产品缓存（V-02：文件名带 bundle digest）"
+    );
+    Ok(())
+}
+
+/// bib 闸门：`.aux` 请求 bibtex 时，决定"跳过"还是"跑 bibtex + 强制重跑一趟"。
+///
+/// - 跳过判据：引用集合 / `.bib` 状态与产出 `.bbl` 那次一致，且 `.bbl` 都在
+///   （[`bib_pass_skippable`]）。跳过的**不只是** bibtex：上游在 bib 之后无条件重跑一趟排版
+///   （`RerunReason::Bibtex`），没有新 `.bbl` 要读就不该多跑那一趟。
+/// - 跑的路径：bib 之后**无条件**再跑一趟（`force_rerun = true`）。
+///
+/// （run_engines 原子拆分⑤：从排版循环逐字抽出，语义不变；返回 `(bib_done, force_rerun)`。）
+fn run_bib_gate(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    shared: &SharedCapture,
+    stem: &str,
+    aux_name: &str,
+    bib_root: &Path,
+    bib_sig: &Path,
+    wants_full: bool,
+    quick_may_continue: bool,
+    mut bib_done: bool,
+    passes: usize,
+) -> Result<(bool, bool), String> {
+    let mut force_rerun = false;
+    if (wants_full || quick_may_continue) && !bib_done {
+        let aux_needing_bib = aux_files_requesting_bibtex(shared, aux_name);
+        if !aux_needing_bib.is_empty() {
+            let fresh = bib_signature(shared, &aux_needing_bib, bib_root);
+            let cached = std::fs::read_to_string(bib_sig)
+                .ok()
+                .and_then(|t| BibSignature::parse(&t));
+            let all_bbls_present = aux_needing_bib.iter().all(|a| {
+                capture_len(shared, &a.replace(".aux", ".bbl")) > 0
+            });
+            if bib_pass_skippable(fresh.as_ref(), cached.as_ref(), all_bbls_present) {
+                // 跳过的**不只是** bibtex：上游在 bib 之后无条件重跑一趟排版
+                // （`RerunReason::Bibtex`），没有新 `.bbl` 要读就不该多跑那一趟。
+                info!(
+                    aux = ?aux_needing_bib,
+                    "bib 趟跳过：引用集合 / `.bib` 状态与产出 `.bbl` 那次一致"
+                );
+                bib_done = true;
+            } else {
+                for aux in &aux_needing_bib {
+                    run_bibtex_pass(launcher, aux, stem, shared)?;
+                }
+                // 签名记的是**产出这份 `.bbl` 的输入**；`.bib` 在编译期间不会变，
+                // 所以用跑之前算的那份。判不出签名（`None`）时不写 ⇒ 下次照旧重跑。
+                if let Some(sig) = &fresh {
+                    if let Err(e) = std::fs::write(bib_sig, sig.format()) {
+                        debug!(path = %bib_sig.display(), "写 bib 判据缓存失败（下次会多跑一次 bibtex）：{e}");
+                    }
+                }
+                debug!(aux = ?aux_needing_bib, passes, "bib 趟已完成");
+                bib_done = true;
+                // 上游 `Some(RerunReason::Bibtex)`：bib 之后**无条件**再跑一趟。
+                force_rerun = true;
             }
         }
     }
+    Ok((bib_done, force_rerun))
+}
+
+/// ⑥ 页哈希（A/B/C 三个功能点的共用判据）→ 转换趟（§3.4 第 7 步）。
+/// 返回 `(page_hashes, reuse_pdf)`；计时打点（`phase_ms.2`）留在调用侧。
+/// （run_engines 原子拆分⑥：从 IIFE 收尾逐字抽出，语义不变。）
+fn run_page_hashes_and_conversion(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    shared: &SharedCapture,
+    xdv_name: &str,
+    pdf_name: &str,
+    pages_cache: &Path,
+    pdf_dst: &Path,
+    pdf_id_cache: &Path,
+    wants_full: bool,
+) -> Result<(Vec<u64>, bool), String> {
+    // **必须与子进程档用同一个函数**（`latteset_core::xdv::page_hashes`）：若两套口径不同，
+    // 换形态时前端会把整篇判成"变了"（全量重绘）。所以我们**不另写解析器**，直接把捕获表里
+    // 的 XDV 字节喂给同一个函数 —— 与子进程档读 `tmp/<stem>.xdv` 拿到的是同一份数据。
+    // 这也解释了为什么这里没用 `XdvParser`：流式解析是「编译中页事件」（P5）的入口，
+    // 而 A/B/C 只要最终页表，用同一函数才能保证与子进程档**逐页可比**。
+    let page_hashes = {
+        let bytes = capture_bytes(shared, xdv_name).unwrap_or_default();
+        latteset_core::xdv::page_hashes(&bytes)
+    };
+    let prev_pages = std::fs::read_to_string(pages_cache)
+        .ok()
+        .and_then(|t| latteset_core::xdv::parse_pages_cache(&t));
+    // A（D-L4b）：页逐字节未变 **且** 磁盘 PDF 仍是上次产出的那一份 ⇒ 跳过转换与拷贝。
+    // - Quick（编辑触发）：一直允许（"内容没变的编辑"的快速路径）；
+    // - Full：产品已批准（2026-11-20）在同样条件下也跳过 —— 页哈希证明排版结果等价，
+    //   磁盘身份证明 PDF 未被用户手改/替换/删除，两者同时成立才复用；
+    // - `LATTESET_A_FULL=0` 可关（A/B 复核）。
+    let allow_full_reuse = !wants_full || full_reuse_enabled();
+    let reuse_pdf = allow_full_reuse
+        && should_reuse_pdf(
+            &page_hashes,
+            prev_pages.as_deref(),
+            pdf_unchanged_since_we_wrote_it(pdf_dst, pdf_id_cache),
+        );
+    if reuse_pdf {
+        info!(
+            pages = page_hashes.len(),
+            requested_full = wants_full,
+            "页哈希与上次逐页相同，且磁盘 PDF 未被改动：跳过 XDV→PDF 转换与拷贝（复用现有产物）"
+        );
+    } else {
+        let mut pdf_engine = XdvipdfmxEngine::default();
+        pdf_engine
+            .process(launcher, xdv_name, pdf_name)
+            .map_err(|e| format!("XDV→PDF 失败：{e:#}"))?;
+    }
+    Ok((page_hashes, reuse_pdf))
+}
+
+/// 排版循环的输出（run_engines 原子拆分⑦）：趟数 / 稳定性 / 外部工具检出 + 预览打点。
+struct TypesetLoopOutputs {
+    passes: usize,
+    stable: bool,
+    unsupported_tool: Option<&'static str>,
+    preview_ns: u128,
+    preview_paints: u32,
+}
+
+/// ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）。
+/// （run_engines 原子拆分⑦：循环区从 run_engines 逐字外提，语义不变；
+///   循环后的收尾（warn / converged / pass_count / info!）留在调用侧。）
+fn run_typeset_loop(
+    launcher: &mut CoreBridgeLauncher<'_>,
+    name: &str,
+    stem: &str,
+    xdv_name: &str,
+    shared: &SharedCapture,
+    requests: &Arc<Mutex<Vec<String>>>,
+    progress: &Arc<dyn CompileProgress>,
+    pages_seen: &Arc<AtomicU32>,
+    bib_root: &Path,
+    bib_sig: &Path,
+    wants_full: bool,
+    preview_painter: &mut Option<crate::preview::PartialPainter>,
+    t_start: &Instant,
+    phase_ms: &mut (u128, u128, u128),
+) -> Result<TypesetLoopOutputs, String> {
+    // ⑤ 排版趟（§3.4 第 4 步）。上游同款（`driver.rs:1874-1885`）：
+    //    halt_on_error（默认已是 true，显式写出来）、synctex、显式 build_date。
+    //    **D-2 / D4 纪律**：`TexEngine::default()` 的 build_date 是 `UNIX_EPOCH`
+    //    （`engine_xetex/src/lib.rs:92-96`），忘写就会把 `\today` 静默印成 1970-01-01；
+    //    库内**禁止** `build_date_from_env`（进程级全局，会污染同进程其它步骤）。
+    // ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）。
+    //
+    // 为什么必须有这个循环：`latex → bibtex → latex` **还不等于**引用解析好了 ——
+    // LaTeX 在 `\begin{document}` 读 `.aux`，而 `\bibcite`（引用编号）是**上一趟**才写进去的，
+    // 所以 `\cite` 要第三趟才解析出来（实测：第二趟读到 `.bbl` 后仍报
+    // `Citation 'knuth1984' undefined` + `Label(s) may have changed. Rerun`）。
+    // 也就是说**只有 bib 趟而没有重跑循环，等于白跑**。
+    //
+    // 趟数按请求的强度分档（与 ㉘ 的产品语义对齐）：
+    // - `Full`（首编 / 手动编译 / 空闲收敛）：跑到 rerun 相关中间产物**稳定**为止。
+    // - `Quick`（编辑触发）：**在预算内**也跑到稳定（见 `quick_pass_allowed`）；收敛就按
+    //   实际结果报 `Full` ⇒ 前端不亮「引用待更新」、也不再排一次空闲收敛。任一道闸门不过
+    //   （趟数 / 第 1 趟太慢 / 累计超预算）则停在草稿态，行为与 ㉘ 今天完全一致。
+    let aux_name = format!("{stem}.aux");
+    let mut passes = 0usize;
+    let mut bib_done = false;
+    let mut stable = false;
+    let mut unsupported_tool: Option<&'static str> = None;
+    // D3③：已上报过的页数（只增不减；超时路径也用它兜页标记证据）。
+    let mut reported_pages = 0u32;
+    // 预算只算排版循环本身：format 趟（冷缓存要生成 `.fmt`）不占编辑触发档的额度。
+    let loop_started = Instant::now();
+    // 第 1 趟的墙钟（`quick_pass_allowed` 的第二个条件：一趟就慢的文档不再多跑）。
+    let mut first_pass = Duration::ZERO;
+    // T14 基线打点：编译中预览（流式出图）累计耗时与次数（只测量，不影响闸门）。
+    let mut preview_ns: u128 = 0;
+    let mut preview_paints: u32 = 0;
+    loop {
+        let before = rerun_snapshot(shared);
+        let what = if passes == 0 { "排版趟" } else { "排版趟（重跑）" };
+        run_tex_pass(launcher, name, what)?;
+        passes += 1;
+        // ⚠ **每趟都要更新**（原先只在 `passes == 1` 里赋值 ⇒ 第 2 趟及之后的时间被算进
+        //    `convert_ms`，2 趟时那个字段虚高约一倍，让人误判"转换是大头"；2026-09-17 实测
+        //    M0 夹具：2 趟报 convert=148–151、1 趟报 78–81，而两者的 XDV 完全同尺寸同内容）。
+        //    口径：`typeset_ms` = **全部**排版趟；`convert_ms` = 只有 XDV→PDF 那一次。
+        phase_ms.1 = t_start.elapsed().as_millis();
+        if passes == 1 {
+            first_pass = loop_started.elapsed();
+            // 上游 `driver.rs:1900-1904`：TeX 没产出预期输出文件时要**明说**（多因文档为空），
+            // 否则错误会以"XDV→PDF 失败"的形式出现、指向错误的方向。
+            if capture_len(shared, xdv_name) == 0 {
+                return Err(format!(
+                    "排版没有产出中间文件 {xdv_name}（空文档或引擎提前停下）；引擎请求的输入：{}",
+                    summarize(&requests.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                ));
+            }
+        }
+
+        // 编辑触发档的收敛预算：每趟算一次，bib 闸门与"还能不能再跑一趟"共用同一个判断
+        // （Full 不设这道闸门，它的上限就是下面的 `MAX_TEX_PASSES`）。
+        let quick_may_continue = quick_pass_allowed(passes, first_pass, loop_started.elapsed());
+
+        // D3③ 页进度：内嵌形态没有子进程 stdout 的 `[N]` 可扫，但捕获表里的 XDV 就是
+        // 权威页表 ⇒ 每趟收尾数一次完整页，**数值变大才发**（CompileProgress::pages 契约）。
+        // 成本 = O(XDV 字节)，与一次页哈希同量级；这里只数页、不算哈希（哈希留给收尾的 A 闸门）。
+        let pages_now = captured_pages(shared, xdv_name);
+        if pages_now > reported_pages {
+            reported_pages = pages_now;
+            progress.pages(pages_now);
+            pages_seen.store(pages_now, Ordering::Relaxed);
+        }
+
+        // 外部工具类（biber / makeindex / glossaries）：内嵌形态不跑外部工具 ⇒ 登记后
+        // **不得声称已收敛**（下面 kind 会退回 Quick）。检出信号取上游口径
+        // （见 [`detect_unsupported_tools`]）；**仅 Some 才覆盖**：保留原内联写法的
+        // "粘滞"语义（一旦检出跨趟持续，同趟内最后命中者优先）。
+        if let Some(tool) = detect_unsupported_tools(shared, stem) {
+            unsupported_tool = Some(tool);
+        }
+
+        // bib 闸门（见 [`run_bib_gate`]）：跳过判定 / 跑 bibtex + 强制重跑一趟。
+        // `bib_done` 跨趟粘滞：用独立名接住再回写，不复用外层绑定（避免遮蔽）。
+        let (bib_done_next, gate_force_rerun) = run_bib_gate(
+            launcher,
+            shared,
+            stem,
+            &aux_name,
+            bib_root,
+            bib_sig,
+            wants_full,
+            quick_may_continue,
+            bib_done,
+            passes,
+        )?;
+        bib_done = bib_done_next;
+        let force_rerun = gate_force_rerun;
+
+        if !force_rerun {
+            let now = rerun_snapshot(shared);
+            if now == before {
+                stable = true;
+                break;
+            }
+            // 决策日志（roadmap ㉛）：不点名是哪个中间产物在变，"永远 2 趟"就无从查起。
+            let changed: Vec<&str> = before
+                .keys()
+                .chain(now.keys())
+                .filter(|k| before.get(*k) != now.get(*k))
+                .map(String::as_str)
+                .collect();
+            debug!(passes, changed = ?changed, force = force_rerun, "重跑：中间产物仍在变");
+        }
+        if passes >= MAX_TEX_PASSES {
+            warn!(
+                passes,
+                "重跑到上限仍未收敛：停在 {MAX_TEX_PASSES} 趟（引用/目录可能仍落后）"
+            );
+            break;
+        }
+        if !wants_full && !quick_may_continue {
+            // ㉛ 决策日志：为什么停在草稿态（否则"编辑触发档为什么还落后一趟"无从查起）。
+            debug!(
+                passes,
+                first_pass_ms = first_pass.as_millis() as u64,
+                elapsed_ms = loop_started.elapsed().as_millis() as u64,
+                first_pass_max_ms = QUICK_FIRST_PASS_MAX.as_millis() as u64,
+                max_passes = QUICK_MAX_PASSES,
+                budget_ms = QUICK_CONVERGENCE_BUDGET.as_millis() as u64,
+                "编辑触发档不再追收敛：停在草稿态（交给 ㉘ 的空闲收敛）"
+            );
+            break;
+        }
+
+        // ㉞ 流式出图：走到这里 = **确定还会再跑一趟**（两个 `break` 都过了），
+        // 而这一趟刚收尾 ⇒ 引擎全局锁是空的。此刻出图既新鲜（前缀就是刚排完的那份）
+        // 又不排队、不拖慢下一趟。放在循环末尾而不是开头，正是为了这个"确定"。
+        if let Some(painter) = preview_painter.as_mut() {
+            let paint_started = Instant::now();
+            painter.paint(first_pass);
+            preview_ns += paint_started.elapsed().as_nanos();
+            preview_paints += 1;
+        }
+    }
+    Ok(TypesetLoopOutputs {
+        passes,
+        stable,
+        unsupported_tool,
+        preview_ns,
+        preview_paints,
+    })
 }
 
 #[async_trait]
