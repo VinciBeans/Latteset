@@ -64,6 +64,8 @@ AGENTS.md
 
 # ============ 本地测试工程（test_file/projects，含编译产物 tmp/、*.pdf，勿上传） ============
 test_file/projects/
+# benchmark 辅助夹具（scripts/gen-bench-projects.mjs 确定性生成 biber/bibtex 工程等 .tex/.bib，可重生成，勿上传）
+test_file/acc/
 
 # ============ 调研临时产物（语料扫描 JSON / 编译矩阵工作区，勿上传；脚本在 scripts/） ============
 test_file/research/
