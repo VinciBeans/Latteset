@@ -394,3 +394,53 @@ fn synctex_forward_then_inverse_roundtrips() {
         "source 应带 file/line：{inv}"
     );
 }
+
+// ---- ②负向 bundle：不静默换源（ADR-0016 决策 2）----
+
+/// settings 配一个**不存在**的本地 bundle：headless 编译必须显式报 `io_error`（可行动文案），
+/// 绝不静默成功、绝不静默改在线。开 bundle 即失败——不需要真 bundle / 引擎 / 网络，
+/// 故**不标 `#[ignore]`、不进 bundle 闸门**，可直接进 CI（与上面三条真编用例不同）。
+#[test]
+fn compile_with_missing_bundle_reports_actionable_io_error() {
+    let f = Fixture::new("compile-bad-bundle");
+    // 不存在的本地 bundle：file:/// 指向夹具目录下不存在的子目录（跨平台、与 CWD 无关）。
+    let bad = format!(
+        "file:///{}",
+        f.dir.join("no-such-bundle").to_string_lossy().replace('\\', "/")
+    );
+    let cache = f.dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let settings = json!({
+        "schema_version": 3,
+        "compile": { "mode": "continuous", "debounce_ms": 500, "timeout_secs": 120, "new_file_wizard": true },
+        "tectonic": { "bundle": bad, "cache_dir": cache.to_string_lossy() },
+        "ui": { "theme": "light" },
+        "notices": [],
+        "root_file": null
+    });
+    std::fs::write(
+        f.config().join("settings.json"),
+        serde_json::to_string_pretty(&settings).unwrap(),
+    )
+    .unwrap();
+
+    let (code, stdout, _err) = run_cli(&f, &["compile"]);
+    assert_eq!(code, 1, "无效 bundle 应编译失败（退出码 1），实际 {code}");
+    let v = json_of(&stdout);
+    assert_eq!(v["ok"], json!(false));
+    let report = &v["compile"];
+    assert_eq!(
+        report["status"],
+        json!("io_error"),
+        "无效 bundle 应报 io_error（不静默成功/换源）：{report}"
+    );
+    assert_eq!(report["failure"], json!("io"));
+    let errors = report["errors"].as_array().expect("errors 应为数组");
+    assert!(!errors.is_empty(), "io_error 应带错误条目：{report}");
+    let msg = errors[0]["message"].as_str().expect("io_error 应带 message");
+    assert!(
+        msg.contains("宏包集") || msg.contains("bundle") || msg.contains("路径") || msg.contains("Bundle"),
+        "错误应可行动（提及宏包集/bundle/路径）：{msg}"
+    );
+    assert!(report["pdf_path"].is_null(), "失败不应有 pdf_path");
+}
