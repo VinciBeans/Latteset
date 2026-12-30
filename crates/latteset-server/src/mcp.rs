@@ -37,6 +37,16 @@ pub struct Tool {
 /// [cli-mcp-plan.md]: ../../docs/archive/cli-mcp-plan.md
 /// [cli.md]: ../../docs/cli.md
 pub fn tools() -> Vec<Tool> {
+    let mut list = project_tools();
+    list.extend(compile_tools());
+    list.extend(file_tools());
+    list.extend(synctex_tools());
+    list.extend(settings_tools());
+    list
+}
+
+/// 项目入口：`project_open`（多数工具需先调用它）。
+fn project_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "project_open",
@@ -47,6 +57,12 @@ pub fn tools() -> Vec<Tool> {
                 "additionalProperties": false
             }),
         },
+    ]
+}
+
+/// 编译回路：`compile` 及其状态 / 错误查询。
+fn compile_tools() -> Vec<Tool> {
+    vec![
         Tool {
             name: "compile",
             description: "编译一次并等待结果（等价 GUI 的「编译」）。返回 {status, errors, pdf_path, elapsed_ms, kind}。status=success 才算通过；quick=true 是草稿档（预算内追收敛，追不上就停在草稿态、引用/索引可能落后一趟）。",
@@ -69,6 +85,12 @@ pub fn tools() -> Vec<Tool> {
             description: "本会话最近一次编译的结构化错误列表 [{message,file,line,kind,diagnosis}]（含「原因 + 怎么改」诊断）。",
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
+    ]
+}
+
+/// 文件与结构读写：`outline_get` / `project_tree` / `file_read` / `file_write`。
+fn file_tools() -> Vec<Tool> {
+    vec![
         Tool {
             name: "outline_get",
             description: "文档大纲（章/节/小节 → 文件:行号），用于理解文档结构。",
@@ -102,7 +124,8 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "file_write",
-            description: "写项目内文件（覆盖；文件不存在则创建，父目录必须在项目内）。返回写入的绝对路径。",
+            description:
+                "写项目内文件（覆盖；文件不存在则创建，父目录必须在项目内）。返回写入的绝对路径。",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -113,6 +136,12 @@ pub fn tools() -> Vec<Tool> {
                 "additionalProperties": false
             }),
         },
+    ]
+}
+
+/// SyncTeX 正反向定位。
+fn synctex_tools() -> Vec<Tool> {
+    vec![
         Tool {
             name: "synctex_forward",
             description: "源码位置 → PDF 页码/坐标（{page,x,y}）。需要先编译过。",
@@ -137,6 +166,12 @@ pub fn tools() -> Vec<Tool> {
                 "additionalProperties": false
             }),
         },
+    ]
+}
+
+/// 生效设置查询。
+fn settings_tools() -> Vec<Tool> {
+    vec![
         Tool {
             name: "settings_get",
             description: "生效设置（mode/debounce/timeout/tectonic/root_file/notices）——确认 AI 的假设与实际一致。",
