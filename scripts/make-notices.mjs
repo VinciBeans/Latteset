@@ -90,6 +90,19 @@ function collect() {
   rmrf(DATA);
   for (const d of [LICENSES, SOURCES, PATCHES, DATA]) mkdirSync(d, { recursive: true });
 
+  const { meta, bundleSum, bundleFiles } = collectMeta();
+  collectBundlePackages(bundleSum, bundleFiles);
+  const rustDeps = collectRustDeps();
+  const ports = collectCDeps(meta);
+  collectPatchedTlFiles();
+  const fontSources = collectFontSources();
+  collectLicenseTexts();
+
+  log(`采集完成：Rust crate=${rustDeps.length}，C port=${ports.length}，Fandol 字体源=${fontSources.length}，LICENSES 文件=${walk(LICENSES).length}`);
+  return true;
+}
+
+function collectMeta() {
   // ---- 1) meta（版本锚点 = G-L9 的 diff 点）
   const zipBytes = existsSync(BUNDLE_ZIP) ? statSync(BUNDLE_ZIP).size : null;
   const bundleSum = readFileSync(join(BUNDLE_DIR, "SHA256SUM"), "utf8").trim();
@@ -121,7 +134,10 @@ function collect() {
     licensingDoc: "docs/dev/tectonic-licensing.md",
   };
   writeJson(join(DATA, "meta.json"), meta);
+  return { meta, bundleSum, bundleFiles };
+}
 
+function collectBundlePackages(bundleSum, bundleFiles) {
   // ---- 2) bundle 包→许可（来自 T16 对 TL 2026 tlpdb 的映射结果；committed 快照）
   const audit = readJson(join(ROOT, "test_file", "audit-bundle-map.json"));
   const packages = Object.entries(audit.packages)
@@ -151,7 +167,9 @@ function collect() {
     note: "按 basename 映射不到 TL 包的文件（生成物/产品文件），人工归属如下。",
     files: audit.unmatched.map((name) => ({ name, attribution: unmatchedNotes[name] ?? "见 TL 上游（未归属，发布前复核）" })),
   });
+}
 
+function collectRustDeps() {
   // ---- 3) Rust 依赖清单 + 去重许可文本
   log("采集 Rust 依赖（cargo metadata）…");
   const metaRun = spawnSync(cargoBin(), ["metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"], {
@@ -213,7 +231,10 @@ function collect() {
     count: rustDeps.length,
     crates: rustDeps,
   });
+  return rustDeps;
+}
 
+function collectCDeps(meta) {
   // ---- 4) C 依赖（vcpkg 11 port）的 copyright 全文
   const ports = [
     "freetype", "harfbuzz", "graphite2", "icu", "fontconfig", "libpng",
@@ -234,7 +255,10 @@ function collect() {
     pinRev: meta.vcpkg.pinRev,
     ports: cDeps,
   });
+  return ports;
+}
 
+function collectPatchedTlFiles() {
   // ---- 5) 被 patch 的 TL 文件（G-L6）
   const patchFiles = [
     {
@@ -292,7 +316,9 @@ function collect() {
     note: "G-L6：Tectonic 对 TeX Live 的 patch 清单（来自 tectonic-src bundles/bundles/texlive2024-0312/patches/texlive/）。随包集合中实际只包含 latex.ltx。",
     files: patchFiles,
   });
+}
 
+function collectFontSources() {
   // ---- 6) GPL 字体 Corresponding Source（随包）
   log("采集 GPL 字体源码（Fandol）…");
   const FANDOL_FONTS = [
@@ -369,7 +395,10 @@ function collect() {
     totalBytes: walk(SOURCES).reduce((s, f) => s + statSync(join(SOURCES, f)).size, 0),
   };
   writeJson(join(DATA, "sources.json"), sources);
+  return fontSources;
+}
 
+function collectLicenseTexts() {
   // ---- 7) 规范许可证文本（canonical，供 NOTICE 引用）
   const licenseTexts = [
     { id: "MIT-Tectonic", from: join(ROOT, "test_file", "tectonic-src", "LICENSE"), to: "mit-tectonic.txt", note: "Tectonic 项目 MIT 全文" },
@@ -418,8 +447,6 @@ function collect() {
       sha256: t.from ? sha256(readFileSync(join(LICENSES, t.to))) : null,
     })),
   });
-  log(`采集完成：Rust crate=${rustDeps.length}，C port=${ports.length}，Fandol 字体源=${fontSources.length}，LICENSES 文件=${walk(LICENSES).length}`);
-  return true;
 }
 
 function firstExisting(...ps) {
