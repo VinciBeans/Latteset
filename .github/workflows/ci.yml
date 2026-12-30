@@ -19,6 +19,9 @@ name: CI
 #   - 移除 `push: branches: [master]` 触发：PR CI 已验证同一代码树，合并后重跑纯冗余；
 #     上游漂移（如 2026-12 GitLab 归档格式变更）由每周定时巡检 + 手动 workflow_dispatch 兜底。
 #   - concurrency：同分支新推送自动取消进行中的旧 run，避免排队白跑。
+#   - rust-cache 只在 master 保存（save-if），PR 只恢复：PR 作用域缓存按 PR 隔离、每套 ~1.1 GB，
+#     会把 master 种子挤出 10 GB 仓库配额（2026-12 实测 7 个已合并 PR 缓存 ~9.5 GB，master 种子
+#     被 LRU 淘汰 ⇒ 所有 PR 冷编译）。改 prefix-key/Cargo.lock 后需在 master 手动 dispatch 播种。
 #   - ✅ ruleset 已配置 required status checks「CI gate」（always() 汇总 job，见文件底部 ci-gate）：
 #     被分档跳过的 job 不阻塞合并——ci-gate 对 success/skipped 放行，仅 failure/cancelled 拦截。
 on:
@@ -120,6 +123,8 @@ jobs:
           # prefix-key 一次性作废旧缓存（缓存键不含 target 目录，不 bump 则旧缓存仍被命中、新产物存不进）。
           prefix-key: "latenseset-v3"
           workspaces: ". -> src-tauri/target"
+          # 只在 master 播种：PR 作用域缓存按 PR 隔离且每套 ~1.1 GB，会挤掉 10 GB 配额里的 master 种子。
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -168,6 +173,8 @@ jobs:
           # prefix-key 一次性作废旧缓存（缓存键不含 target 目录，不 bump 则旧缓存仍被命中、新产物存不进）。
           prefix-key: "latenseset-v3"
           workspaces: ". -> src-tauri/target"
+          # 只在 master 播种：PR 作用域缓存按 PR 隔离且每套 ~1.1 GB，会挤掉 10 GB 配额里的 master 种子。
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -353,6 +360,8 @@ jobs:
           # prefix-key 一次性作废旧缓存（缓存键不含 target 目录，不 bump 则旧缓存仍被命中、新产物存不进）。
           prefix-key: "latenseset-v3"
           workspaces: ". -> src-tauri/target"
+          # 只在 master 播种：PR 作用域缓存按 PR 隔离且每套 ~1.1 GB，会挤掉 10 GB 配额里的 master 种子。
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # vcpkg C 链前置：与 build-windows 共用同一 composite action（单一落点）。
       - uses: ./.github/actions/setup-vcpkg-tectonic
