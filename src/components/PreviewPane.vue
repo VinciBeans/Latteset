@@ -671,39 +671,8 @@ async function load() {
     //   - **编译中预览**（roadmap ㉞）→ 一律全量重绘：那份字节来自中间趟，`changed_pages` 是相对
     //     上一份**权威** PDF 算的，两者不能混用（混用会把"中间趟的旧页"留在屏幕上）。上一轮若是
     //     预览，本轮（权威产物落地）同样全量重绘，理由相同。
-    const changed = new Set(preview.changedPages ?? []);
-    const canReuse =
-      isSameFile &&
-      !isPreviewLoad &&
-      !lastLoadWasPreview &&
-      preview.pagesTotal > 0 &&
-      preview.pagesTotal === totalPages;
-    if (canReuse) {
-      for (const n of changed) renderedScale.delete(n);
-      // 插桩：本次能复用的页数 = 原本已渲染、且不在变化集合里的页
-      pagesReusedThisLoad = [...renderedScale.keys()].filter((n) => n <= totalPages).length;
-    } else {
-      renderedScale.clear();
-    }
-    lastLoadWasPreview = isPreviewLoad;
-    currentPageIdx.value = Math.min(currentPageIdx.value, numPages.value);
-    if (!fittedOnce) {
-      fittedOnce = true;
-      await fitWidth();
-    }
-    updateWindow(keepScroll);
-    await nextTick(); // 等 v-for 按窗口挂载/卸载
-    renderNearViewport();
-    // 后台预热高度（不阻塞首屏）
-    void warmHeights();
-    if (container.value) container.value.scrollTop = keepScroll;
-    updateCurrentPage();
-    // 恢复后再渲染一次（字体加载可能改变布局）
-    await nextTick();
-    renderNearViewport();
-    // 等本次挂载窗口的渲染链全部落盘（真实 canvas 绘制耗时）。
-    // 原实现 render=setup 时间、pagesRendered 恒为 0，无法反映渲染瓶颈（modules.md §12）。
-    await Promise.allSettled([...renderChainByPage.values()]);
+    applyPageReuse(isSameFile, isPreviewLoad, totalPages);
+    await renderLoaded(keepScroll);
     if (unmounted) return; // 卸载后不再写全局/标题
     const tDone = performance.now();
     const timing = {
@@ -735,6 +704,47 @@ async function load() {
     if (unmounted || mySeq !== loadSeq) return; // 已卸载或被取代的加载忽略
     console.error("PDF 加载失败：", e);
   }
+}
+
+/** 决定哪些页需要重绘并更新复用缓存（判定依据见 load 调用点上方注释）。 */
+function applyPageReuse(isSameFile: boolean, isPreviewLoad: boolean, totalPages: number) {
+  const changed = new Set(preview.changedPages ?? []);
+  const canReuse =
+    isSameFile &&
+    !isPreviewLoad &&
+    !lastLoadWasPreview &&
+    preview.pagesTotal > 0 &&
+    preview.pagesTotal === totalPages;
+  if (canReuse) {
+    for (const n of changed) renderedScale.delete(n);
+    // 插桩：本次能复用的页数 = 原本已渲染、且不在变化集合里的页
+    pagesReusedThisLoad = [...renderedScale.keys()].filter((n) => n <= totalPages).length;
+  } else {
+    renderedScale.clear();
+  }
+  lastLoadWasPreview = isPreviewLoad;
+}
+
+/** 渲染刚载入的文档：夹取页码 → 首次适应宽度 → 挂载窗口 → 渲染 → 恢复滚动 → 等渲染链落盘。 */
+async function renderLoaded(keepScroll: number) {
+  currentPageIdx.value = Math.min(currentPageIdx.value, numPages.value);
+  if (!fittedOnce) {
+    fittedOnce = true;
+    await fitWidth();
+  }
+  updateWindow(keepScroll);
+  await nextTick(); // 等 v-for 按窗口挂载/卸载
+  renderNearViewport();
+  // 后台预热高度（不阻塞首屏）
+  void warmHeights();
+  if (container.value) container.value.scrollTop = keepScroll;
+  updateCurrentPage();
+  // 恢复后再渲染一次（字体加载可能改变布局）
+  await nextTick();
+  renderNearViewport();
+  // 等本次挂载窗口的渲染链全部落盘（真实 canvas 绘制耗时）。
+  // 原实现 render=setup 时间、pagesRendered 恒为 0，无法反映渲染瓶颈（modules.md §12）。
+  await Promise.allSettled([...renderChainByPage.values()]);
 }
 
 // pdf-updated → 重载
