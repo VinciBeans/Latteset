@@ -86,30 +86,12 @@ async function draw() {
 
   // 找非白像素的包围盒（片段页只有公式，没有页眉页脚 —— 装配时已 `\pagestyle{empty}` + `\nofiles`）
   const pixels = octx.getImageData(0, 0, off.width, off.height).data;
-  let minX = off.width;
-  let minY = off.height;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < off.height; y++) {
-    const row = y * off.width * 4;
-    for (let x = 0; x < off.width; x++) {
-      const i = row + x * 4;
-      if (pixels[i] < 245 || pixels[i + 1] < 245 || pixels[i + 2] < 245) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-  if (maxX < 0 || maxY < 0) {
+  const crop = findContentCrop(pixels, off.width, off.height, PAD);
+  if (!crop) {
     renderError.value = "公式没有排出内容（空白页）";
     return;
   }
-  const cx = Math.max(0, minX - PAD);
-  const cy = Math.max(0, minY - PAD);
-  const cw = Math.min(off.width - cx, maxX - minX + 1 + PAD * 2);
-  const ch = Math.min(off.height - cy, maxY - minY + 1 + PAD * 2);
+  const { cx, cy, cw, ch } = crop;
 
   // 裁剪后按"最多 MAX_CSS_W"缩小显示（公式很长时也不撑爆卡片）
   const cssW = Math.min(MAX_CSS_W, Math.max(MIN_CSS_W, cw / SCALE));
@@ -127,6 +109,37 @@ async function draw() {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(off, cx, cy, cw, ch, 0, 0, canvas.width, canvas.height);
+}
+
+/** 扫描离屏像素找内容包围盒并返回裁剪矩形（含留白 pad）；空白页（无非白像素）返回 null。 */
+function findContentCrop(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  pad: number,
+): { cx: number; cy: number; cw: number; ch: number } | null {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      const i = row + x * 4;
+      if (pixels[i] < 245 || pixels[i + 1] < 245 || pixels[i + 2] < 245) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0 || maxY < 0) return null;
+  const cx = Math.max(0, minX - pad);
+  const cy = Math.max(0, minY - pad);
+  const cw = Math.min(width - cx, maxX - minX + 1 + pad * 2);
+  const ch = Math.min(height - cy, maxY - minY + 1 + pad * 2);
+  return { cx, cy, cw, ch };
 }
 
 watch(() => [props.pdfPath, props.formula], () => void draw(), { immediate: true });
