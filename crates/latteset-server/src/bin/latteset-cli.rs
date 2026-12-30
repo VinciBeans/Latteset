@@ -85,7 +85,13 @@ fn parse(raw: &[String]) -> Result<Args, String> {
     let Some(name) = rest.first().cloned() else {
         return Ok(Args { project, config_dir, cmd: Cmd::Help });
     };
-    let tail = &rest[1..];
+    let cmd = parse_command(&name, &rest[1..])?;
+    Ok(Args { project, config_dir, cmd })
+}
+
+/// 解析子命令及其参数：命令内的小旗标（`--quick`/`--all`/`--column`/`--x`/`--y`）位置无关，
+/// 值型参数单独取；位置参数由 `positional` 收集。
+fn parse_command(name: &str, tail: &[String]) -> Result<Cmd, String> {
     // 命令内的小旗标（位置无关，值型参数单独取）
     let has = |flag: &str| tail.iter().any(|a| a == flag);
     let value_of = |flag: &str| -> Option<String> {
@@ -117,7 +123,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
         }
     };
 
-    let cmd = match name.as_str() {
+    let cmd = match name {
         "help" => Cmd::Help,
         "open" => Cmd::Open,
         "compile" => Cmd::Compile { quick: has("--quick") },
@@ -165,7 +171,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
         "settings" => Cmd::Settings,
         other => return Err(format!("未知命令：{other}")),
     };
-    Ok(Args { project, config_dir, cmd })
+    Ok(cmd)
 }
 
 fn take_value(raw: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
