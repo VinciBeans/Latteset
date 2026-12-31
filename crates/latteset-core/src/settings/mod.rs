@@ -16,3 +16,6 @@ pub use model::{
     SUBPROCESS_FORM_REMOVED_NOTICE_ID, SUBPROCESS_FORM_REMOVED_NOTICE_MESSAGE,
 };
 pub use validate::{sanitize_overrides, validate, validate_overrides};
+
+#[cfg(test)]
+mod merge_tests;
