@@ -20,7 +20,7 @@
 // 自检口径（先跑 `--pages all`）：重建件交 `xdvipdfmx` 应得到**与原文件相同的页数**。
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { parseXdv, payloadLength } from './xdv-report.mjs';
+import { parseXdv, payloadLength } from './xdv-parse.mjs';
 
 const POST = 248;
 const POST_POST = 249;

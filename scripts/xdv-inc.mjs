@@ -16,7 +16,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { payloadLength, parseXdv } from './xdv-report.mjs';
+import { payloadLength, parseXdv } from './xdv-parse.mjs';
 
 const BOP = 139;
 const EOP = 140;
