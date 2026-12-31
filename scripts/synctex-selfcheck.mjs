@@ -204,33 +204,33 @@ function reportProject(project) {
     }
   });
 
-  // 两侧各自的往返（独立于对方）
-  const rt = (fwd, inv) => {
-    let same = 0, jump = 0, n = 0;
-    samples.forEach((s, i) => {
-      const f = fwd[i];
-      const iv = inv[i];
-      if (!f || !iv) return;
-      n++;
-      if (norm(iv.file) === norm(s.file)) {
-        same++;
-        if (Math.abs(iv.line - s.line) <= TOL) jump++;
-      }
-    });
-    return { n, same, jump };
-  };
-
   return {
     project: path.relative(ROOT, project),
     samples: samples.length,
     forward: { ok: fwdOk, same_page: fwdSamePage, dx_median: median(dx), dy_median: median(dy), dx_max: dx.length ? Math.round(Math.max(...dx) * 100) / 100 : null, dy_max: dy.length ? Math.round(Math.max(...dy) * 100) / 100 : null },
     inverse: { ok: invOk, same_file: invSameFile, within_tol: invSameLine, line_diff_median: median(lineDiffs), line_diff_max: lineDiffs.length ? Math.max(...lineDiffs) : null },
-    roundtrip_cli: rt(cliFwd, cliInv),
-    roundtrip_self: rt(
+    roundtrip_cli: roundtrip(samples, cliFwd, cliInv),
+    roundtrip_self: roundtrip(samples,
       selfFwd.map((l) => (l?.startsWith("OK") ? (() => { const p = l.split("\t").slice(1).map(Number); return { page: p[0], x: p[1], y: p[2] }; })() : null)),
       selfInv.map((l) => (l?.startsWith("OK") ? (() => { const p = l.split("\t").slice(1); return { file: p[0], line: Number(p[1]) }; })() : null)),
     ),
   };
+}
+
+/** 两侧各自的往返统计（独立于对方）：回到同一源文件 / 容差内同一行的成功率。 */
+function roundtrip(samples, fwd, inv) {
+  let same = 0, jump = 0, n = 0;
+  samples.forEach((s, i) => {
+    const f = fwd[i];
+    const iv = inv[i];
+    if (!f || !iv) return;
+    n++;
+    if (norm(iv.file) === norm(s.file)) {
+      same++;
+      if (Math.abs(iv.line - s.line) <= TOL) jump++;
+    }
+  });
+  return { n, same, jump };
 }
 
 const results = PROJECTS.map(reportProject);
