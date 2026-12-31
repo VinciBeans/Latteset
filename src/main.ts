@@ -1,3 +1,5 @@
+// 设计系统令牌与全局元素样式（自 App.vue 全局 <style> 块外移；最先导入，级联顺序与原先一致）。
+import "./design-system.css";
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import App from "./App.vue";
