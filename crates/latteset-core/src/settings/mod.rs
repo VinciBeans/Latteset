@@ -19,3 +19,5 @@ pub use validate::{sanitize_overrides, validate, validate_overrides};
 
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod model_tests;
