@@ -2059,18 +2059,11 @@ impl CompileRunner for TectonicLibRunner {
             debug!(dir = %tmp_dir.display(), "创建 tmp/ 目录失败（继续尝试编译）：{e}");
         }
 
-        // 判据 3：主文件**直喂内存**（方案 §4.1 HL-1）。读取在 async 侧（走注入的 FileSystem）。
-        // T14 基线打点：主文件读耗时（prep_ms 的一半；bundle 打开在阻塞段里另计）。
-        let root_read_started = Instant::now();
-        let root_bytes = match self.fs.read_bytes(&req.root_file).await {
-            Ok(b) => b,
-            Err(e) => {
-                return CompileOutcome::IoError {
-                    message: format!("读取根文件失败（{}）：{e}", req.root_file.display()),
-                };
-            }
+        // 判据 3：主文件**直喂内存**（方案 §4.1 HL-1；见 [`read_root_file`]）。
+        let (root_bytes, root_read_ns) = match read_root_file(self.fs.as_ref(), &req.root_file).await {
+            Ok(v) => v,
+            Err(outcome) => return outcome,
         };
-        let root_read_ns = root_read_started.elapsed().as_nanos();
 
         // bundle 的**打开**放到阻塞段里做（`Box<dyn Bundle>` 不是 `Send`，见 `run_engines` 头注）。
         let shared: SharedCapture = new_capture();
@@ -2133,41 +2126,19 @@ impl CompileRunner for TectonicLibRunner {
                 },
             },
             _ = tokio::time::sleep(req.timeout) => {
-                warn!(timeout = req.timeout.as_secs(), "内嵌引擎编译超时：置协作式取消标志（引擎在下一个 I/O 回调处中止）");
-                cancel_flag.store(true, Ordering::Relaxed);
-                // 给协作式取消一小段收尾时间：引擎在**下一个 I/O 回调**处中止，`.log` 与状态环
-                // 那时才是中止后的完整证据（这段等待计入超时返回值，上界 = TIMEOUT_CANCEL_GRACE）。
-                let settled = tokio::time::timeout(TIMEOUT_CANCEL_GRACE, &mut blocking).await.is_ok();
-                let log_text = capture_text(&shared_for_timeout, &log_name);
-                let status_tail = ring_for_timeout
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .join("\n");
-                let observed = pages_for_timeout.load(Ordering::Relaxed);
-                let evidence = timeout_evidence_text(
-                    &log_text,
-                    &status_tail,
-                    (observed > 0).then_some(observed),
-                );
-                // "项目里有多少 .tex"只为诊断用（首编规模判据），只在超时这条慢路径上扫。
-                let tex_files = latteset_core::project::collect_tex_files(
+                // 超时慢路径（置取消标志 + 收尾宽限 + 取证，见 [`timeout_outcome`]）。
+                timeout_outcome(
+                    &req,
+                    had_aux,
+                    &mut blocking,
+                    &cancel_flag,
+                    &shared_for_timeout,
+                    &log_name,
+                    &ring_for_timeout,
+                    &pages_for_timeout,
                     self.fs.as_ref(),
-                    &req.project_root,
                 )
                 .await
-                .ok()
-                .map(|v| v.len());
-                let entry = timeout_entry(req.timeout, had_aux, tex_files, &evidence, settled);
-                debug!(
-                    timeout_secs = req.timeout.as_secs(),
-                    first_build = !had_aux,
-                    tex_files = ?tex_files,
-                    pages = ?pages_typeset(&evidence),
-                    settled,
-                    log_bytes = log_text.len(),
-                    "内嵌编译超时：已采集诊断证据（.log + 状态尾部 + 已上报页）"
-                );
-                CompileOutcome::Timeout { entry }
             }
             _ = cancel.cancelled() => {
                 warn!("内嵌引擎编译收到手动终止：置协作式取消标志（引擎在下一个 I/O 回调处中止）");
@@ -2176,6 +2147,73 @@ impl CompileRunner for TectonicLibRunner {
             }
         }
     }
+}
+
+/// 判据 3：主文件**直喂内存**（方案 §4.1 HL-1）。读取在 async 侧（走注入的 FileSystem）。
+/// T14 基线打点：主文件读耗时（prep_ms 的一半；bundle 打开在阻塞段里另计）。
+/// 返回 `(字节, 读取耗时 ns)`；失败返回带原错误文案的 `IoError`。
+///
+/// （compile 原子拆分：自 `compile` 逐字外提，语义不变。）
+async fn read_root_file(
+    fs: &dyn FileSystem,
+    root_file: &Path,
+) -> Result<(Vec<u8>, u128), CompileOutcome> {
+    let root_read_started = Instant::now();
+    match fs.read_bytes(root_file).await {
+        Ok(b) => Ok((b, root_read_started.elapsed().as_nanos())),
+        Err(e) => Err(CompileOutcome::IoError {
+            message: format!("读取根文件失败（{}）：{e}", root_file.display()),
+        }),
+    }
+}
+
+/// 超时慢路径（compile 原子拆分：自 `compile` 的 select 超时分支逐字外提，语义不变）。
+/// 置协作式取消标志后给引擎一小段收尾宽限（`TIMEOUT_CANCEL_GRACE`：在**下一个 I/O 回调**处
+/// 中止，`.log` 与状态环那时才是中止后的完整证据；这段等待计入超时返回值），
+/// 再采集诊断证据（.log + 状态环尾部 + 已上报页 + 首编判据）返回 `Timeout`。
+#[allow(clippy::too_many_arguments)]
+async fn timeout_outcome(
+    req: &CompileRequest,
+    had_aux: bool,
+    blocking: &mut std::pin::Pin<Box<tokio::task::JoinHandle<CompileOutcome>>>,
+    cancel_flag: &Arc<AtomicBool>,
+    shared: &SharedCapture,
+    log_name: &str,
+    ring: &Arc<Mutex<Vec<String>>>,
+    pages_seen: &Arc<AtomicU32>,
+    fs: &dyn FileSystem,
+) -> CompileOutcome {
+    let timeout = req.timeout;
+    warn!(timeout = timeout.as_secs(), "内嵌引擎编译超时：置协作式取消标志（引擎在下一个 I/O 回调处中止）");
+    cancel_flag.store(true, Ordering::Relaxed);
+    let settled = tokio::time::timeout(TIMEOUT_CANCEL_GRACE, blocking).await.is_ok();
+    let log_text = capture_text(shared, log_name);
+    let status_tail = ring
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .join("\n");
+    let observed = pages_seen.load(Ordering::Relaxed);
+    let evidence = timeout_evidence_text(
+        &log_text,
+        &status_tail,
+        (observed > 0).then_some(observed),
+    );
+    // "项目里有多少 .tex"只为诊断用（首编规模判据），只在超时这条慢路径上扫。
+    let tex_files = latteset_core::project::collect_tex_files(fs, &req.project_root)
+        .await
+        .ok()
+        .map(|v| v.len());
+    let entry = timeout_entry(timeout, had_aux, tex_files, &evidence, settled);
+    debug!(
+        timeout_secs = timeout.as_secs(),
+        first_build = !had_aux,
+        tex_files = ?tex_files,
+        pages = ?pages_typeset(&evidence),
+        settled,
+        log_bytes = log_text.len(),
+        "内嵌编译超时：已采集诊断证据（.log + 状态尾部 + 已上报页）"
+    );
+    CompileOutcome::Timeout { entry }
 }
 
 // ===================== 首启 format 预热（T18） =====================
