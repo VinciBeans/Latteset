@@ -939,6 +939,197 @@ fn run_engines(
     // T14 基线打点：主文件读耗时（异步侧 `compile()` 里已计时；prep_ms = 它 + 本函数里的 bundle 打开）。
     root_read_ns: u128,
 ) -> CompileOutcome {
+    let PreparedEngine {
+        mut driver,
+        mut status,
+        mut run,
+    } = match prepare_engine(
+        bundle_source,
+        only_cached,
+        cache_dir,
+        project_root,
+        tmp_dir,
+        root_bytes,
+        stem,
+        name,
+        root_file,
+        pdf_dst,
+        requested_kind,
+        progress,
+        log_ring,
+        requests,
+        shared,
+        cancel,
+        pages_seen,
+        root_read_ns,
+    ) {
+        Ok(prepared) => prepared,
+        Err(message) => return CompileOutcome::IoError { message },
+    };
+
+    // launcher 的借用链与 `drop(driver)` 顺序保持原样（数据在 `run` 里，不与 launcher 抢借用）。
+    let engine_result = {
+        let mut launcher = CoreBridgeLauncher::new(&mut driver, &mut status);
+        run_pipeline(
+            &mut launcher,
+            run.format_cached,
+            &run.shared,
+            &run.log_ring,
+            &run.format_pass,
+            run.paths.format_target.as_deref(),
+            &run.t_start,
+            &mut run.phase_ms,
+            &run.name,
+            &run.stem,
+            &run.xdv_name,
+            &run.requests,
+            &run.progress,
+            &run.pages_seen,
+            &run.paths.bib_root,
+            &run.paths.bib_sig,
+            run.wants_full,
+            &mut run.preview_painter,
+            &run.pdf_name,
+            &run.paths.pages_cache,
+            &run.pdf_dst,
+            &run.paths.pdf_id_cache,
+            run.requested_kind,
+        )
+    };
+    drop(driver);
+    run.finish(engine_result)
+}
+
+/// `run_engines` 的局部上下文（setup 产物 + 运行期状态）。
+///
+/// `driver`/`status` 不放进来：launcher 借用期间还要可变借 `preview_painter`/`phase_ms` 等字段；
+/// 把 host 与数据分开，才能在 `run_engines` 里保留显式 `drop(driver)` 的时机。
+struct EngineRun {
+    xdv_name: String,
+    pdf_name: String,
+    log_name: String,
+    wants_full: bool,
+    paths: EnginePaths,
+    shared: SharedCapture,
+    requests: Arc<Mutex<Vec<String>>>,
+    log_ring: Arc<Mutex<Vec<String>>>,
+    progress: Arc<dyn CompileProgress>,
+    pages_seen: Arc<AtomicU32>,
+    format_cached: bool,
+    format_pass: Arc<AtomicBool>,
+    preview_painter: Option<crate::preview::PartialPainter>,
+    phase_ms: (u128, u128, u128),
+    t_start: Instant,
+    prep_ms: f64,
+    project_root_for_hints: PathBuf,
+    stem: String,
+    name: String,
+    root_file: PathBuf,
+    pdf_dst: PathBuf,
+    requested_kind: CompileKind,
+}
+
+/// setup 产物：`driver`、`status` 与数据上下文分开持有。
+struct PreparedEngine {
+    driver: MinimalDriver<TectonicIo>,
+    status: ProgressStatus,
+    run: EngineRun,
+}
+
+impl EngineRun {
+    /// ⑧ 收集产物 + ⑨ 收尾（原 `run_engines` 末尾逐字搬移）。
+    fn finish(self, engine_result: Result<PipelineOutputs, String>) -> CompileOutcome {
+        // ㊷ **同步数据的主输入记录修补**：引擎在库形态下把主文件记成 `texput`（根因在 C 侧，
+        //    见 `crate::synctex` 模块文档），补成项目根下的真实绝对路径 —— 与子进程档同值。
+        //    放这里 = 所有出口（含下面的拷贝失败 / IoError 早退）之前，且捕获表与 `tmp/` 镜像
+        //    拿到同一份字节（自解析定位读的就是磁盘那份）。补丁是**纯数据**，不动排版与 `.log`。
+        crate::synctex::patch_outputs(
+            &self.shared,
+            &self.stem,
+            &self.paths.mirror_dir,
+            &self.root_file.to_string_lossy(),
+        );
+
+        // ⑧ 收尾（§3.4 第 9 步）：产物落点与子进程档一致。`tmp/` 里的副本由 I/O 层的镜像写完；
+        //    这里取内存文件表，把 PDF 拷到项目根、把 `.log` 作为权威错误来源。
+        let files: HashMap<String, Vec<u8>> = {
+            let c = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            c.files.clone()
+        };
+        let request_log = self
+            .requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let log_text = files
+            .get(&self.log_name)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+
+        match engine_result {
+            // 成功路径收尾（run_engines 原子拆分⑧：逐字外提到 [`finalize_success`]，语义不变）。
+            Ok(PipelineOutputs {
+                converged,
+                pass_count,
+                page_hashes,
+                reuse_pdf,
+                preview_ns,
+                preview_paints,
+            }) => finalize_success(
+                &files,
+                &self.pdf_name,
+                self.pdf_dst,
+                &request_log,
+                page_hashes,
+                reuse_pdf,
+                &self.paths.pages_cache,
+                &self.paths.pdf_id_cache,
+                &log_text,
+                self.phase_ms,
+                self.format_cached,
+                pass_count,
+                self.prep_ms,
+                preview_ns,
+                preview_paints,
+                &self.shared,
+                &self.stem,
+                &self.progress,
+                converged,
+            ),
+            Err(msg) => finalize_failure(
+                msg,
+                &log_text,
+                &request_log,
+                &self.project_root_for_hints,
+                &self.log_ring,
+            ),
+        }
+    }
+}
+
+/// ①–⑤：等预热、组装预览 painter、开 bundle/digest、算落点、建 io/driver/status。
+/// `open_bundle_with_digest` 的 Err 经 `?` 原样交回，由 `run_engines` 统一映射为 IoError。
+#[allow(clippy::too_many_arguments)]
+fn prepare_engine(
+    bundle_source: BundleSource,
+    only_cached: bool,
+    cache_dir: Option<PathBuf>,
+    project_root: PathBuf,
+    tmp_dir: PathBuf,
+    root_bytes: Vec<u8>,
+    stem: String,
+    name: String,
+    root_file: PathBuf,
+    pdf_dst: PathBuf,
+    requested_kind: CompileKind,
+    progress: Arc<dyn CompileProgress>,
+    log_ring: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<String>>>,
+    shared: SharedCapture,
+    cancel: Arc<AtomicBool>,
+    pages_seen: Arc<AtomicU32>,
+    root_read_ns: u128,
+) -> Result<PreparedEngine, String> {
     // T18：后台 format 预热可能正在生成同一份缓存；先等它收尾，避免"预热 + 首编"各跑一趟 initex。
     wait_for_prewarm();
     let xdv_name = format!("{stem}.xdv");
@@ -950,9 +1141,7 @@ fn run_engines(
     // Full = 跑到中间产物稳定。
     let wants_full = matches!(requested_kind, CompileKind::Full);
 
-    // ---- 流式出图（roadmap ㉞）：上下文须在 `TectonicIo` 拿走输入前组装；趟边界调 `paint()`
-    //      （run_engines 原子拆分⑫：逐字外提到 [`build_preview_painter`]）。----
-    let mut preview_painter = build_preview_painter(
+    let preview_painter = build_preview_painter(
         &bundle_source,
         only_cached,
         &cache_dir,
@@ -968,136 +1157,90 @@ fn run_engines(
     // T14 基线打点：prep_ms = bundle 打开（detect_bundle + digest）+ 主文件读（异步侧已计时）。
     // 只用于测量归因，不参与任何判定（语义不变）。
     let prep_started = Instant::now();
-
-    // ② bundle 打开 + ②b **bundle digest**（run_engines 原子拆分⑪：逐字外提到
-    // [`open_bundle_with_digest`]；早退改 `?`，由这里统一转成 IoError）。
-    let (bundle, digest) =
-        match open_bundle_with_digest(&bundle_source, only_cached, cache_dir.clone()) {
-            Ok(v) => v,
-            Err(msg) => return CompileOutcome::IoError { message: msg },
-        };
-    // T14 基线打点：prep 到此结束（bundle 打开 + digest + 主文件读）。
+    let (bundle, digest) = open_bundle_with_digest(&bundle_source, only_cached, cache_dir.clone())?;
     let prep_ms = (root_read_ns + prep_started.elapsed().as_nanos()) as f64 / 1e6;
-    // 全部落点路径在 `cache_dir`/`tmp_dir`/`project_root` 被 `TectonicIo` 拿走之前先算好
-    // （run_engines 原子拆分⑨：逐字外提到 [`compute_engine_paths`]，语义不变）。
-    let EnginePaths {
-        format_cache_dir,
-        format_target,
-        pages_cache,
-        pdf_id_cache,
-        bib_sig,
-        bib_root,
-        mirror_dir,
-    } = compute_engine_paths(cache_dir, &digest, &tmp_dir, &stem, &project_root);
+    let paths = compute_engine_paths(cache_dir, &digest, &tmp_dir, &stem, &project_root);
+
+    let (driver, status, format_cached, format_pass) = create_engine_host(
+        project_root,
+        tmp_dir,
+        bundle,
+        digest,
+        paths.format_cache_dir.clone(),
+        root_bytes,
+        &name,
+        shared.clone(),
+        requests.clone(),
+        cancel,
+        progress.clone(),
+        log_ring.clone(),
+    );
+    let t_start = Instant::now();
+    let phase_ms = (0u128, 0u128, 0u128);
+    Ok(PreparedEngine {
+        driver,
+        status,
+        run: EngineRun {
+            xdv_name,
+            pdf_name,
+            log_name,
+            wants_full,
+            paths,
+            shared,
+            requests,
+            log_ring,
+            progress,
+            pages_seen,
+            format_cached,
+            format_pass,
+            preview_painter,
+            phase_ms,
+            t_start,
+            prep_ms,
+            project_root_for_hints,
+            stem,
+            name,
+            root_file,
+            pdf_dst,
+            requested_kind,
+        },
+    })
+}
+
+/// 建 `TectonicIo` 并包成 `MinimalDriver` + `ProgressStatus`：
+/// inject → format_present → set_format_pass → MinimalDriver::new（顺序与拆分前一致）。
+#[allow(clippy::too_many_arguments)]
+fn create_engine_host(
+    project_root: PathBuf,
+    tmp_dir: PathBuf,
+    bundle: Option<Box<dyn Bundle>>,
+    digest: Option<String>,
+    format_cache_dir: Option<PathBuf>,
+    root_bytes: Vec<u8>,
+    name: &str,
+    shared: SharedCapture,
+    requests: Arc<Mutex<Vec<String>>>,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<dyn CompileProgress>,
+    log_ring: Arc<Mutex<Vec<String>>>,
+) -> (MinimalDriver<TectonicIo>, ProgressStatus, bool, Arc<AtomicBool>) {
     let mut io = TectonicIo::new(
         project_root,
         Some(tmp_dir),
         bundle,
         digest,
         format_cache_dir,
-        shared.clone(),
-        requests.clone(),
+        shared,
+        requests,
         Some(cancel),
     );
-    // 判据 3：主文件**直喂内存**（方案 §4.1 HL-1）。
-    io.inject(&name, root_bytes);
+    io.inject(name, root_bytes);
     let format_cached = io.format_present();
-    // ③ format 趟开关（上游 `enter_format_mode`，`src/driver.rs:263-267`）：未命中缓存时，
-    //    initex 趟的主输入必须是**合成的** `\input tectonic-format-latex.tex`，不是用户文档。
-    //    标志要在 driver 拿走 `io` 之前挂上（之后 runner 只有 `&mut driver`，够不到 `io`）。
     let format_pass = Arc::new(AtomicBool::new(!format_cached));
     io.set_format_pass(format_pass.clone());
-
-    // ① 自持输出层 → ② MinimalDriver → ③ CoreBridgeLauncher（`engine-spike/src/bin/xdv2pdf.rs:180-186`
-    //    是实测同构的调用形态）。
-    let mut driver = MinimalDriver::new(io);
-    let mut status = ProgressStatus::new(progress.clone(), log_ring.clone());
-    // 分阶段计时（P2 的复核证据：库形态的钱花在哪一趟）。命中 format 缓存时 format 趟为 0。
-    let t_start = Instant::now();
-    let mut phase_ms = (0u128, 0u128, 0u128);
-    // run_engines 原子拆分⑩：IIFE 闭包体逐字外提到 [`run_pipeline`]；launcher 仍在此构造，
-    // 保持 driver→launcher 借用链与 `drop(driver)` 顺序。收敛/趟数/页哈希/预览打点经
-    // [`PipelineOutputs`] 交回收尾。
-    let engine_result: Result<PipelineOutputs, String> = {
-        let mut launcher = CoreBridgeLauncher::new(&mut driver, &mut status);
-        run_pipeline(
-            &mut launcher,
-            format_cached,
-            &shared,
-            &log_ring,
-            &format_pass,
-            format_target.as_deref(),
-            &t_start,
-            &mut phase_ms,
-            &name,
-            &stem,
-            &xdv_name,
-            &requests,
-            &progress,
-            &pages_seen,
-            &bib_root,
-            &bib_sig,
-            wants_full,
-            &mut preview_painter,
-            &pdf_name,
-            &pages_cache,
-            &pdf_dst,
-            &pdf_id_cache,
-            requested_kind,
-        )
-    };
-    drop(driver);
-
-    // ㊷ **同步数据的主输入记录修补**：引擎在库形态下把主文件记成 `texput`（根因在 C 侧，
-    //    见 `crate::synctex` 模块文档），补成项目根下的真实绝对路径 —— 与子进程档同值。
-    //    放这里 = 所有出口（含下面的拷贝失败 / IoError 早退）之前，且捕获表与 `tmp/` 镜像
-    //    拿到同一份字节（自解析定位读的就是磁盘那份）。补丁是**纯数据**，不动排版与 `.log`。
-    crate::synctex::patch_outputs(&shared, &stem, &mirror_dir, &root_file.to_string_lossy());
-
-    // ⑧ 收尾（§3.4 第 9 步）：产物落点与子进程档一致。`tmp/` 里的副本由 I/O 层的镜像写完；
-    //    这里取内存文件表，把 PDF 拷到项目根、把 `.log` 作为权威错误来源。
-    let files: HashMap<String, Vec<u8>> = {
-        let c = shared.lock().unwrap_or_else(|e| e.into_inner());
-        c.files.clone()
-    };
-    let requests = requests.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let log_text = files
-        .get(&log_name)
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_default();
-
-    match engine_result {
-        // 成功路径收尾（run_engines 原子拆分⑧：逐字外提到 [`finalize_success`]，语义不变）。
-        Ok(PipelineOutputs {
-            converged,
-            pass_count,
-            page_hashes,
-            reuse_pdf,
-            preview_ns,
-            preview_paints,
-        }) => finalize_success(
-            &files,
-            &pdf_name,
-            pdf_dst,
-            &requests,
-            page_hashes,
-            reuse_pdf,
-            &pages_cache,
-            &pdf_id_cache,
-            &log_text,
-            phase_ms,
-            format_cached,
-            pass_count,
-            prep_ms,
-            preview_ns,
-            preview_paints,
-            &shared,
-            &stem,
-            &progress,
-            converged,
-        ),
-        Err(msg) => finalize_failure(msg, &log_text, &requests, &project_root_for_hints, &log_ring),
-    }
+    let driver = MinimalDriver::new(io);
+    let status = ProgressStatus::new(progress, log_ring);
+    (driver, status, format_cached, format_pass)
 }
 
 /// ---- 流式出图（roadmap ㉞）：编译期把"已完成页"变成部分 PDF，写 `tmp/<stem>.preview.pdf` ----
