@@ -14,3 +14,6 @@ pub use resolve::{
     pdf_path_for_root, resolve_inverse, synctex_data_path, InverseResolution,
     FALLBACK_Y_OFFSETS,
 };
+
+#[cfg(test)]
+mod resolve_tests;
