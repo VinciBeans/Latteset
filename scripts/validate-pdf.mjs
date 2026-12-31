@@ -42,44 +42,25 @@ function check(name, ok, detail) {
   return { name, ok: Boolean(ok), detail };
 }
 
-async function main() {
-  let args;
-  try {
-    args = parseArgs(process.argv.slice(2));
-  } catch (e) {
-    console.error(e.message);
-    console.error(USAGE);
-    process.exit(2);
-  }
-  if (args.help) {
-    console.log(USAGE);
-    return;
-  }
-  if (!args.pdf) {
-    console.error("缺少 --pdf <path.pdf>");
-    console.error(USAGE);
-    process.exit(2);
-  }
-
-  const pdfPath = resolve(args.pdf);
-  const checks = [];
-
-  if (!existsSync(pdfPath)) {
-    console.error(`PDF 不存在：${pdfPath}`);
-    process.exit(1);
-  }
+/** 读文件 + 基础结构检查（非空 / %PDF- 头 / %%EOF）。 */
+function fileStructureChecks(pdfPath) {
   const size = statSync(pdfPath).size;
   const buf = readFileSync(pdfPath);
+  const checks = [];
   checks.push(check("非空", size > 0, `${size} B`));
   // magic：PDF 头允许前面有少量垃圾（规范允许偏移，但我们自己产出的必须是 0 偏移）
   const head = buf.subarray(0, 8).toString("latin1");
   checks.push(check("%PDF- 头", head.startsWith("%PDF-"), JSON.stringify(head)));
   checks.push(check("EOF 标记", buf.subarray(-1024).toString("latin1").includes("%%EOF"), "尾部 1 KiB 内"));
+  return { size, buf, checks };
+}
 
-  // 解析 + 页数 + 逐页文本
+/** pdf.js 解析 + 逐页抽文本。返回页文本数组与「可解析」检查（原 main 的 try/catch/finally 逐字搬移）。 */
+async function extractPageText(buf) {
   let doc = null;
   let task = null;
-  let pages = [];
+  const pages = [];
+  const checks = [];
   try {
     task = getDocument({
       data: new Uint8Array(buf),
@@ -103,13 +84,17 @@ async function main() {
   } finally {
     if (task) await task.destroy();
   }
+  return { pages, checks };
+}
 
+/** 期望校验：页数 / 文本层非空 / 最小字数 / expect-text / U+FFFD。返回 checks 与去空白文本。 */
+function contentChecks(args, pages) {
+  const checks = [];
   if (args.expectPages !== null) {
     checks.push(
       check("页数一致", pages.length === args.expectPages, `期望 ${args.expectPages}，实测 ${pages.length}`),
     );
   }
-
   const text = pages.join("\n");
   const stripped = text.replace(/\s+/g, "");
   checks.push(check("文本层非空", stripped.length > 0, `${stripped.length} 个非空白字符`));
@@ -127,6 +112,39 @@ async function main() {
   }
   const bad = (text.match(/\uFFFD/g) || []).length;
   checks.push(check("无 U+FFFD", bad === 0, `${bad} 个替换字符`));
+  return { checks, stripped };
+}
+
+async function main() {
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(e.message);
+    console.error(USAGE);
+    process.exit(2);
+  }
+  if (args.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (!args.pdf) {
+    console.error("缺少 --pdf <path.pdf>");
+    console.error(USAGE);
+    process.exit(2);
+  }
+
+  const pdfPath = resolve(args.pdf);
+  if (!existsSync(pdfPath)) {
+    console.error(`PDF 不存在：${pdfPath}`);
+    process.exit(1);
+  }
+
+  const { size, buf, checks } = fileStructureChecks(pdfPath);
+  const { pages, checks: parseChecks } = await extractPageText(buf);
+  checks.push(...parseChecks);
+  const { checks: expectChecks, stripped } = contentChecks(args, pages);
+  checks.push(...expectChecks);
 
   const ok = checks.every((c) => c.ok);
   const report = {
