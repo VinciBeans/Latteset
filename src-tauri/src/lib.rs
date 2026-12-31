@@ -6,19 +6,20 @@ mod runner;
 
 use commands::AppState;
 use events::{
-    build_emitter, CompileErrorsEvent, CompileNoticeEvent, CompilePreviewEvent, CompileProgressEvent,
-    CompileStatusEvent, ErrorsUpdatedEvent, FilesChangedEvent, PdfUpdatedEvent,
-    SettingsChangedEvent, TauriProgress, TauriSink,
+    build_emitter, CompileErrorsEvent, CompileNoticeEvent, CompilePreviewEvent,
+    CompileProgressEvent, CompileStatusEvent, ErrorsUpdatedEvent, FilesChangedEvent,
+    PdfUpdatedEvent, SettingsChangedEvent, TauriProgress, TauriSink,
+};
+use latteset_core::scheduler::{Scheduler, SchedulerHandle};
+use latteset_core::settings::Settings;
+use latteset_infra::{
+    fs::TokioFs,
+    storage::SettingsStorage,
+    watch::{spawn_watcher, WatchHandle, WatchState},
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::Manager;
-use latteset_core::scheduler::Scheduler;
-use latteset_core::settings::Settings;
-use latteset_infra::{
-    fs::TokioFs, storage::SettingsStorage,
-    watch::{spawn_watcher, WatchState},
-};
 use tokio::sync::RwLock;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -28,20 +29,11 @@ pub fn run() {
     let builder = build_specta_builder();
 
     // 生成 TS 绑定（调试构建每次启动时刷新 src/bindings.ts）
-    #[cfg(debug_assertions)]
-    {
-        use specta_typescript::Typescript;
-        builder
-            .export(Typescript::default(), "../src/bindings.ts")
-            .expect("导出 TypeScript 绑定失败");
-    }
+    export_ts_bindings(&builder);
 
     // MCP Bridge 插件（仅调试构建）：供 tauri server MCP（driver_session / webview_* / ipc_* / read_logs）
     // 连接到本应用。仅 debug build 注册，不进入生产（插件自身也是 debug-only）。
-    #[cfg(debug_assertions)]
-    let app_builder = tauri::Builder::default().plugin(tauri_plugin_mcp_bridge::init());
-    #[cfg(not(debug_assertions))]
-    let app_builder = tauri::Builder::default();
+    let app_builder = build_app_builder();
 
     app_builder
         .plugin(tauri_plugin_log::Builder::new().skip_logger().build())
@@ -52,165 +44,7 @@ pub fn run() {
         .setup(move |app| {
             // T18 启动分段：setup 段起点（setup 内所有装配工作）。
             let setup_t0 = std::time::Instant::now();
-            builder.mount_events(app);
-
-            // 日志：tracing（结构化）+ plugin-log 仅作通道（skip_logger）
-            init_tracing();
-
-            // ---- 基础设施装配（ADR-0010：具体实现在 latteset-infra，本层只注入 trait 位）----
-            let fs: Arc<dyn latteset_core::project::FileSystem> = Arc::new(TokioFs);
-            // SyncTeX：**默认自解析**（`.synctex.gz` 自己解），不依赖系统 `synctex` 二进制 ——
-            // 那个二进制来自 TeX Live，而 ⑫ 的业务前提是"干净 Windows 机器零预装可用"。
-            // `LATTESET_SYNCTEX=cli` 可切回系统二进制（A/B 复核用，见 infra::synctex::default_provider）。
-            let sync: Arc<dyn latteset_core::synctex::SyncTexProvider> =
-                latteset_infra::synctex::default_provider();
-
-            // 全局设置目录（app_config_dir）
-            let config_dir = app
-                .path()
-                .app_config_dir()
-                .expect("无法解析应用配置目录");
-            // 目录创建不在这里做：监视/写入都在基础设施层，谁用谁负责（ADR-0010）
-            let global_settings_path = config_dir.join("settings.json");
-            let storage = Arc::new(SettingsStorage::new(global_settings_path));
-
-            // 调度器（D1：actor，状态收容 task 内；emitter 接 tauri 事件）
-            let emitter = build_emitter(app.handle());
-            // 编译进行中的流式反馈（阶段 2）：页进度 + 编译中的错误，直接走 tauri 事件
-            let progress: Arc<dyn latteset_core::scheduler::CompileProgress> =
-                Arc::new(TauriProgress {
-                    app: app.handle().clone(),
-                });
-            // 共享状态（设置要在 runner 之前建：薄壳每趟读它决定 bundle/cache）
-            let project: Arc<RwLock<Option<latteset_core::project::ProjectState>>> =
-                Arc::new(RwLock::new(None));
-            let settings: Arc<RwLock<Settings>> = Arc::new(RwLock::new(
-                tauri::async_runtime::block_on(storage.load_global(fs.as_ref())),
-            ));
-            // **标题栏定色赶在窗口画出来之前**：前端要等 WebView 起来 + 一次 IPC 往返才知道主题，
-            // 只靠那条路，深色用户每次启动会先看到一条白标题栏（实测）。这里直接读磁盘设置，
-            // `system` 交给系统跟（`set_theme(None)`）。
-            {
-                let theme = settings
-                    .try_read()
-                    .map(|s| s.ui.theme)
-                    .unwrap_or_default();
-                if let Some(w) = app.get_webview_window("main") {
-                    commands::apply_window_theme(&w, theme);
-                }
-            }
-            let overrides: Arc<RwLock<latteset_core::settings::ProjectOverrides>> =
-                Arc::new(RwLock::new(Default::default()));
-
-            // 装配点（阶段② D1：「薄壳 + 每趟读设置」）：只装一个内嵌 runner。
-            // 它**每趟编译**读一次 `settings.tectonic` 的 bundle/cache 重建 `TectonicLibRunner`
-            // ⇒ 资源设置改完即生效、不需要重启；形态唯一（内嵌 Tectonic，ADR-0015 决策 2），
-            // 没有形态分支、没有子进程回退。
-            //
-            // bundle 默认值（ADR-0016 候选 A）：**随安装包分发的内置精简集**优先（离线可用）；
-            // 缺失/损坏时显式报错 + "修复安装 / 显式切在线"，**不静默改用网络**（决策 2）。
-            let shipped_bundle = commands::shipped_bundle_path(app.handle());
-            if let Some(path) = &shipped_bundle {
-                if !path.exists() {
-                    tracing::error!(
-                        path = %path.display(),
-                        "内置精简宏包集缺失：安装包应带 tectonic-bundle.zip；不会自动切换到在线宏包集（ADR-0016 决策 2；需用户在设置里显式选择）"
-                    );
-                }
-            }
-            // ---- 资源解析（T22 B3：runner / 缓存 GC / 首启预热共用同一口径）----
-            // cache：显式设置 > `LATTESET_TECTONIC_CACHE` > 宿主 app_cache_dir；
-            // bundle：显式设置 > 环境变量 > 随包内置精简集 > 在线兜底。
-            // 三处各写一遍曾导致 GUI 的 GC 用了 `app_cache_dir()` 而 runner/预热用设置值
-            // ⇒ 用户自定义 cache_dir 时 GC 清不到（B3 缺陷）；统一到壳里的这一次解析。
-            let (resource_cache, resource_bundle) = {
-                let (explicit_cache, explicit_bundle) = settings
-                    .try_read()
-                    .ok()
-                    .map(|s| (s.tectonic.cache_dir.clone(), s.tectonic.bundle.clone()))
-                    .unwrap_or((None, None));
-                let cache = latteset_tectonic::resolve_cache_dir(
-                    explicit_cache,
-                    latteset_tectonic::cache_dir_from_env(),
-                    app.path().app_cache_dir().ok(),
-                );
-                let explicit = latteset_tectonic::explicit_bundle(explicit_bundle.as_deref());
-                let env = std::env::var_os(latteset_tectonic::BUNDLE_ENV)
-                    .map(|_| latteset_tectonic::bundle_from_env());
-                let bundle =
-                    latteset_tectonic::resolve_source(explicit, env, shipped_bundle.as_deref());
-                (cache, bundle)
-            };
-            let runner = commands::build_compile_runner(
-                fs.clone(),
-                progress,
-                settings.clone(),
-                app.path().app_cache_dir().ok(),
-                shipped_bundle.clone(),
-            );
-            spawn_cache_gc(resource_cache.clone(), resource_bundle.clone());
-            // setup 闭包不是 tokio 上下文：用 tauri 的 runtime（任何线程可用）
-            let (scheduler, scheduler_task) = Scheduler::create(runner, emitter);
-            tauri::async_runtime::spawn(scheduler_task.run());
-
-            // 监视任务（事件出口与运行时句柄由本层注入，infra 不认识 Tauri）
-            let watch_state = Arc::new(WatchState {
-                project: project.clone(),
-                settings: settings.clone(),
-                scheduler: scheduler.clone(),
-                storage: storage.clone(),
-                // 外部改 settings.json 后要重解析 root_file（roadmap ㉑）→ 需要读盘能力
-                fs: fs.clone(),
-                overrides: overrides.clone(),
-                sink: Arc::new(TauriSink {
-                    app: app.handle().clone(),
-                }),
-                rt: tauri::async_runtime::handle().inner().clone(),
-            });
-            let watch_handle = spawn_watcher(config_dir, watch_state);
-            tracing::info!(
-                startup_ms = startup_t0.elapsed().as_millis() as u64,
-                watch_ms = setup_t0.elapsed().as_millis() as u64,
-                "startup 分段：watcher 已启动"
-            );
-
-            // ---- T18 首启 format 预热（产品决定 2026-11-20：`.fmt` 不随包，首启后台生成）----
-            //
-            // 目的：把 ~1s 的冷缓存首编等待藏到"用户打开项目/打字"期间。策略与 runner 的 bundle
-            // 解析同源（设置 > 环境 > 内置精简集 > 在线兜底）；**只在本地 bundle 可开、或在线
-            // bundle 的缓存已有 digest 时**才预热（启动期不联网）。失败静默、不影响启动与首编；
-            // 与用户首编的互斥在 `latteset-tectonic::runner` 的预热闸门里（`wait_for_prewarm`）。
-            //
-            // 日志分段：`进程 → setup 完成 → webview Ready`（setup/Ready 两处 info）；
-            // `open_project / 首帧可编辑 / 首编完成` 属前端时间点，由 GUI 验收（T19）测，不在此伪造。
-            tracing::info!(
-                startup_ms = startup_t0.elapsed().as_millis() as u64,
-                setup_ms = setup_t0.elapsed().as_millis() as u64,
-                "startup 分段：setup 完成"
-            );
-            // 预热输入必须在 `app.manage` 之前算好（settings 的 Arc 随后被移交给 AppState）；
-            // 与缓存 GC 共用同一份资源解析结果（T22 B3）。
-            let prewarm_inputs: Option<(latteset_tectonic::BundleSource, PathBuf)> =
-                resource_cache.clone().map(|cache| (resource_bundle.clone(), cache));
-
-            app.manage(AppState {
-                fs,
-                scheduler,
-                sync,
-                project,
-                settings,
-                overrides,
-                storage,
-                watch: watch_handle,
-                app: app.handle().clone(),
-                outline: tokio::sync::Mutex::new(latteset_core::outline::OutlineCache::new()),
-            });
-
-            dispatch_prewarm(prewarm_inputs);
-            tracing::info!(
-                startup_ms = startup_t0.elapsed().as_millis() as u64,
-                "startup 分段：setup 末尾（后台预热已派发）"
-            );
+            run_setup(app, &builder, startup_t0, setup_t0);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -224,6 +58,262 @@ pub fn run() {
                 );
             }
         });
+}
+
+/// setup 闭包内的全部装配（`run` 原子拆分：自原 setup 闭包逐字外提，
+/// 调用顺序与日志顺序和原来一致；各分段细节见对应辅助函数）。
+fn run_setup(
+    app: &tauri::App,
+    builder: &tauri_specta::Builder<tauri::Wry>,
+    startup_t0: std::time::Instant,
+    setup_t0: std::time::Instant,
+) {
+    builder.mount_events(app);
+
+    // 日志：tracing（结构化）+ plugin-log 仅作通道（skip_logger）
+    init_tracing();
+
+    // ---- 基础设施装配（ADR-0010：具体实现在 latteset-infra，本层只注入 trait 位）----
+    let fs: Arc<dyn latteset_core::project::FileSystem> = Arc::new(TokioFs);
+    // SyncTeX：**默认自解析**（`.synctex.gz` 自己解），不依赖系统 `synctex` 二进制 ——
+    // 那个二进制来自 TeX Live，而 ⑫ 的业务前提是"干净 Windows 机器零预装可用"。
+    // `LATTESET_SYNCTEX=cli` 可切回系统二进制（A/B 复核用，见 infra::synctex::default_provider）。
+    let sync: Arc<dyn latteset_core::synctex::SyncTexProvider> =
+        latteset_infra::synctex::default_provider();
+
+    // 全局设置目录（app_config_dir）
+    let config_dir = app.path().app_config_dir().expect("无法解析应用配置目录");
+    // 目录创建不在这里做：监视/写入都在基础设施层，谁用谁负责（ADR-0010）
+    let global_settings_path = config_dir.join("settings.json");
+    let storage = Arc::new(SettingsStorage::new(global_settings_path));
+
+    // 编译进行中的流式反馈（阶段 2）：页进度 + 编译中的错误，直接走 tauri 事件
+    let progress: Arc<dyn latteset_core::scheduler::CompileProgress> = Arc::new(TauriProgress {
+        app: app.handle().clone(),
+    });
+    // 共享状态（设置要在 runner 之前建：薄壳每趟读它决定 bundle/cache）
+    let project: Arc<RwLock<Option<latteset_core::project::ProjectState>>> =
+        Arc::new(RwLock::new(None));
+    let settings: Arc<RwLock<Settings>> = Arc::new(RwLock::new(tauri::async_runtime::block_on(
+        storage.load_global(fs.as_ref()),
+    )));
+    // 标题栏定色赶在窗口画出来之前（动机见 apply_saved_theme）。
+    apply_saved_theme(app, &settings);
+    let overrides: Arc<RwLock<latteset_core::settings::ProjectOverrides>> =
+        Arc::new(RwLock::new(Default::default()));
+
+    // 装配点（阶段② D1）：只装一个内嵌 runner，每趟编译读一次设置（详见 start_compile_scheduler）。
+    let (scheduler, resource_cache, resource_bundle) =
+        start_compile_scheduler(app, &fs, &settings, progress);
+
+    // 监视任务（事件出口与运行时句柄由本层注入，infra 不认识 Tauri）
+    let watch_handle = spawn_project_watcher(
+        app, config_dir, &project, &settings, &scheduler, &storage, &fs, &overrides,
+    );
+    tracing::info!(
+        startup_ms = startup_t0.elapsed().as_millis() as u64,
+        watch_ms = setup_t0.elapsed().as_millis() as u64,
+        "startup 分段：watcher 已启动"
+    );
+
+    // ---- T18 首启 format 预热（产品决定 2026-11-20：`.fmt` 不随包，首启后台生成；策略详见 dispatch_prewarm）----
+    tracing::info!(
+        startup_ms = startup_t0.elapsed().as_millis() as u64,
+        setup_ms = setup_t0.elapsed().as_millis() as u64,
+        "startup 分段：setup 完成"
+    );
+    // 预热输入必须在 `app.manage` 之前算好（settings 的 Arc 随后被移交给 AppState）；
+    // 与缓存 GC 共用同一份资源解析结果（T22 B3）。
+    let prewarm_inputs: Option<(latteset_tectonic::BundleSource, PathBuf)> = resource_cache
+        .clone()
+        .map(|cache| (resource_bundle.clone(), cache));
+
+    manage_app_state(
+        app,
+        fs,
+        scheduler,
+        sync,
+        project,
+        settings,
+        overrides,
+        storage,
+        watch_handle,
+    );
+
+    dispatch_prewarm(prewarm_inputs);
+    tracing::info!(
+        startup_ms = startup_t0.elapsed().as_millis() as u64,
+        "startup 分段：setup 末尾（后台预热已派发）"
+    );
+}
+
+/// 生成 TS 绑定（调试构建每次启动时刷新 src/bindings.ts）。
+fn export_ts_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
+    #[cfg(debug_assertions)]
+    {
+        use specta_typescript::Typescript;
+        builder
+            .export(Typescript::default(), "../src/bindings.ts")
+            .expect("导出 TypeScript 绑定失败");
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = builder;
+}
+
+/// MCP Bridge 插件（仅调试构建）：供 tauri server MCP 连接到本应用；
+/// 仅 debug build 注册，不进入生产（插件自身也是 debug-only）。
+fn build_app_builder() -> tauri::Builder<tauri::Wry> {
+    #[cfg(debug_assertions)]
+    let app_builder = tauri::Builder::default().plugin(tauri_plugin_mcp_bridge::init());
+    #[cfg(not(debug_assertions))]
+    let app_builder = tauri::Builder::default();
+    app_builder
+}
+
+/// 装配点（阶段② D1：「薄壳 + 每趟读设置」）：只装一个内嵌 runner。
+/// 它**每趟编译**读一次 `settings.tectonic` 的 bundle/cache 重建 `TectonicLibRunner`
+/// ⇒ 资源设置改完即生效、不需要重启；形态唯一（内嵌 Tectonic，ADR-0015 决策 2），
+/// 没有形态分支、没有子进程回退。
+///
+/// bundle 默认值（ADR-0016 候选 A）：**随安装包分发的内置精简集**优先（离线可用）；
+/// 缺失/损坏时显式报错 + "修复安装 / 显式切在线"，**不静默改用网络**（决策 2）。
+///
+/// 返回调度器句柄与资源解析结果（缓存 GC 与首启预热共用后者，T22 B3）。
+///
+/// src-tauri `run` 原子拆分：自 setup 闭包逐字外提（资源解析 / runner / 缓存 GC / 调度器启动）。
+fn start_compile_scheduler(
+    app: &tauri::App,
+    fs: &Arc<dyn latteset_core::project::FileSystem>,
+    settings: &Arc<RwLock<Settings>>,
+    progress: Arc<dyn latteset_core::scheduler::CompileProgress>,
+) -> (
+    SchedulerHandle,
+    Option<PathBuf>,
+    latteset_tectonic::BundleSource,
+) {
+    let shipped_bundle = commands::shipped_bundle_path(app.handle());
+    warn_missing_shipped_bundle(&shipped_bundle);
+    // ---- 资源解析（T22 B3：runner / 缓存 GC / 首启预热共用同一口径）----
+    // cache：显式设置 > `LATTESET_TECTONIC_CACHE` > 宿主 app_cache_dir；
+    // bundle：显式设置 > 环境变量 > 随包内置精简集 > 在线兜底。
+    // 三处各写一遍曾导致 GUI 的 GC 用了 `app_cache_dir()` 而 runner/预热用设置值
+    // ⇒ 用户自定义 cache_dir 时 GC 清不到（B3 缺陷）；统一到壳里的这一次解析。
+    let (resource_cache, resource_bundle) =
+        resolve_tectonic_resources(settings, &shipped_bundle, app.path().app_cache_dir().ok());
+    let runner = commands::build_compile_runner(
+        fs.clone(),
+        progress,
+        settings.clone(),
+        app.path().app_cache_dir().ok(),
+        shipped_bundle.clone(),
+    );
+    spawn_cache_gc(resource_cache.clone(), resource_bundle.clone());
+    // 调度器（D1：actor，状态收容 task 内；emitter 接 tauri 事件）
+    // setup 闭包不是 tokio 上下文：用 tauri 的 runtime（任何线程可用）
+    let emitter = build_emitter(app.handle());
+    let (scheduler, scheduler_task) = Scheduler::create(runner, emitter);
+    tauri::async_runtime::spawn(scheduler_task.run());
+    (scheduler, resource_cache, resource_bundle)
+}
+
+/// 资源解析（T22 B3）：cache = 显式设置 > `LATTESET_TECTONIC_CACHE` > 宿主 app_cache_dir；
+/// bundle = 显式设置 > 环境变量 > 随包内置精简集 > 在线兜底。
+fn resolve_tectonic_resources(
+    settings: &Arc<RwLock<Settings>>,
+    shipped_bundle: &Option<PathBuf>,
+    app_cache_dir: Option<PathBuf>,
+) -> (Option<PathBuf>, latteset_tectonic::BundleSource) {
+    let (explicit_cache, explicit_bundle) = settings
+        .try_read()
+        .ok()
+        .map(|s| (s.tectonic.cache_dir.clone(), s.tectonic.bundle.clone()))
+        .unwrap_or((None, None));
+    let cache = latteset_tectonic::resolve_cache_dir(
+        explicit_cache,
+        latteset_tectonic::cache_dir_from_env(),
+        app_cache_dir,
+    );
+    let explicit = latteset_tectonic::explicit_bundle(explicit_bundle.as_deref());
+    let env = std::env::var_os(latteset_tectonic::BUNDLE_ENV)
+        .map(|_| latteset_tectonic::bundle_from_env());
+    let bundle = latteset_tectonic::resolve_source(explicit, env, shipped_bundle.as_deref());
+    (cache, bundle)
+}
+
+/// **标题栏定色赶在窗口画出来之前**：前端要等 WebView 起来 + 一次 IPC 往返才知道主题，
+/// 只靠那条路，深色用户每次启动会先看到一条白标题栏（实测）。这里直接读磁盘设置，
+/// `system` 交给系统跟（`set_theme(None)`）。
+fn apply_saved_theme(app: &tauri::App, settings: &Arc<RwLock<Settings>>) {
+    let theme = settings.try_read().map(|s| s.ui.theme).unwrap_or_default();
+    if let Some(w) = app.get_webview_window("main") {
+        commands::apply_window_theme(&w, theme);
+    }
+}
+
+/// 内置精简宏包集缺失检查（ADR-0016 决策 2）：只显式报错、提示修复安装/显式切在线，
+/// **不静默改用网络**。
+fn warn_missing_shipped_bundle(shipped_bundle: &Option<PathBuf>) {
+    if let Some(path) = shipped_bundle {
+        if !path.exists() {
+            tracing::error!(
+                path = %path.display(),
+                "内置精简宏包集缺失：安装包应带 tectonic-bundle.zip；不会自动切换到在线宏包集（ADR-0016 决策 2；需用户在设置里显式选择）"
+            );
+        }
+    }
+}
+
+/// 监视任务装配：事件出口与运行时句柄由本层注入，infra 不认识 Tauri。
+fn spawn_project_watcher(
+    app: &tauri::App,
+    config_dir: PathBuf,
+    project: &Arc<RwLock<Option<latteset_core::project::ProjectState>>>,
+    settings: &Arc<RwLock<Settings>>,
+    scheduler: &SchedulerHandle,
+    storage: &Arc<SettingsStorage>,
+    fs: &Arc<dyn latteset_core::project::FileSystem>,
+    overrides: &Arc<RwLock<latteset_core::settings::ProjectOverrides>>,
+) -> WatchHandle {
+    let watch_state = Arc::new(WatchState {
+        project: project.clone(),
+        settings: settings.clone(),
+        scheduler: scheduler.clone(),
+        storage: storage.clone(),
+        // 外部改 settings.json 后要重解析 root_file（roadmap ㉑）→ 需要读盘能力
+        fs: fs.clone(),
+        overrides: overrides.clone(),
+        sink: Arc::new(TauriSink {
+            app: app.handle().clone(),
+        }),
+        rt: tauri::async_runtime::handle().inner().clone(),
+    });
+    spawn_watcher(config_dir, watch_state)
+}
+
+/// 共享状态注入 Tauri 管理位（AppState 的字段与原来逐字一致）。
+fn manage_app_state(
+    app: &tauri::App,
+    fs: Arc<dyn latteset_core::project::FileSystem>,
+    scheduler: SchedulerHandle,
+    sync: Arc<dyn latteset_core::synctex::SyncTexProvider>,
+    project: Arc<RwLock<Option<latteset_core::project::ProjectState>>>,
+    settings: Arc<RwLock<Settings>>,
+    overrides: Arc<RwLock<latteset_core::settings::ProjectOverrides>>,
+    storage: Arc<SettingsStorage>,
+    watch: WatchHandle,
+) {
+    app.manage(AppState {
+        fs,
+        scheduler,
+        sync,
+        project,
+        settings,
+        overrides,
+        storage,
+        watch,
+        app: app.handle().clone(),
+        outline: tokio::sync::Mutex::new(latteset_core::outline::OutlineCache::new()),
+    });
 }
 
 /// 日志初始化：tracing 结构化日志（debug=DEBUG / release=INFO）；plugin-log 仅作通道（skip_logger）。
@@ -279,6 +369,13 @@ fn spawn_cache_gc(
 
 /// 首启 format 预热派发（T18）：对 prewarm_inputs 做 match——Some 则 spawn_blocking 后台预热、None 则跳过。
 /// 失败静默、不影响启动与首编；与用户首编的互斥在 latteset-tectonic::runner 的预热闸门（wait_for_prewarm）里。
+///
+/// 目的：把 ~1s 的冷缓存首编等待藏到"用户打开项目/打字"期间。策略与 runner 的 bundle
+/// 解析同源（设置 > 环境 > 内置精简集 > 在线兜底）；**只在本地 bundle 可开、或在线
+/// bundle 的缓存已有 digest 时**才预热（启动期不联网）。
+///
+/// 日志分段：`进程 → setup 完成 → webview Ready`（setup/Ready 两处 info）；
+/// `open_project / 首帧可编辑 / 首编完成` 属前端时间点，由 GUI 验收（T19）测，不在此伪造。
 ///
 /// src-tauri `run` 原子拆分③：自 setup 闭包逐字外提（零 app 依赖；prewarm_inputs 由调用侧传入）。
 fn dispatch_prewarm(prewarm_inputs: Option<(latteset_tectonic::BundleSource, PathBuf)>) {
