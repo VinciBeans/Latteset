@@ -1388,41 +1388,13 @@ fn finalize_success(
 ) -> CompileOutcome {
     // T14 基线打点：post_ms = PDF 原子替换 + 页哈希缓存写（成功路径收尾，不含 synctex 修补）。
     let post_started = Instant::now();
-    // A（复用现有 PDF）时跳过拷贝：产物是上一次那一个，页哈希已证明它与本次排版逐页等价。
-    if !reuse_pdf {
-        let pdf = files.get(pdf_name).map(Vec::as_slice).unwrap_or(&[]);
-        if pdf.is_empty() {
-            return CompileOutcome::IoError {
-                message: format!(
-                    "编译成功但引擎没有产出 {pdf_name}（引擎请求的输入：{}）",
-                    summarize(requests)
-                ),
-            };
-        }
-        // V-05：原子替换（见 [`write_pdf_atomic`]）；失败时旧 PDF 保持完整。
-        if let Err(message) = write_pdf_atomic(pdf, &pdf_dst) {
-            return CompileOutcome::IoError { message };
-        }
+    // A（复用现有 PDF）时跳过拷贝（见 [`write_output_pdf`]）。
+    if let Err(outcome) = write_output_pdf(files, pdf_name, &pdf_dst, requests, reuse_pdf) {
+        return outcome;
     }
-    // 页哈希缓存（A 的判据，下一轮用）：失败只记 debug —— 它只是优化判据，
-    // 不该让编译失败（最坏结果是下次多转换一次）。
-    if let Some(body) = latteset_core::xdv::format_pages_cache(&page_hashes) {
-        if let Err(e) = std::fs::write(&pages_cache, body) {
-            debug!(path = %pages_cache.display(), "写页哈希缓存失败（下次会多转换一次）：{e}");
-        }
-    }
-    // D-L4b：记下**本次写出的** PDF 身份（复用路径不写：磁盘 PDF 没变，记录继续有效）。
-    // 失败只记 debug：最坏结果是下一轮保守转换一次，不该让编译失败。
-    if !reuse_pdf {
-        match pdf_identity(&pdf_dst) {
-            Some(id) => {
-                if let Err(e) = std::fs::write(&pdf_id_cache, format_pdf_identity(&id)) {
-                    debug!(path = %pdf_id_cache.display(), "写 PDF 身份记录失败（下次会多转换一次）：{e}");
-                }
-            }
-            None => debug!(path = %pdf_dst.display(), "取 PDF 身份失败（下次会多转换一次）"),
-        }
-    }
+    // 页哈希缓存 + PDF 身份记录（A 的判据；失败只记 debug，不让编译失败）。
+    write_page_hash_cache(&page_hashes, pages_cache);
+    write_pdf_identity_cache(&pdf_dst, pdf_id_cache, reuse_pdf);
     let post_ms = post_started.elapsed().as_nanos() as f64 / 1e6;
     debug!(
         pages = page_hashes.len(),
@@ -1482,6 +1454,63 @@ fn finalize_success(
         // 页级复用 A/B/C 的输入：同一份 XDV 数据（子进程档共用过同一函数，已删除）。
         // 空表仍然只表示"无法判定"（XDV 缺失/损坏），前端按保守全量刷新。
         page_hashes,
+    }
+}
+
+/// PDF 落盘 + 空产出显式报错（finalize_success 原子拆分：自成功路径收尾逐字抽出，语义不变）。
+/// A（复用现有 PDF）时跳过拷贝：产物是上一次那一个，页哈希已证明它与本次排版逐页等价。
+/// 仅两种情况返回 `Err(IoError)`：引擎没有产出 PDF / PDF 无法写入；其余 `Ok(())`。
+fn write_output_pdf(
+    files: &HashMap<String, Vec<u8>>,
+    pdf_name: &str,
+    pdf_dst: &Path,
+    requests: &[String],
+    reuse_pdf: bool,
+) -> Result<(), CompileOutcome> {
+    if reuse_pdf {
+        return Ok(());
+    }
+    let pdf = files.get(pdf_name).map(Vec::as_slice).unwrap_or(&[]);
+    if pdf.is_empty() {
+        return Err(CompileOutcome::IoError {
+            message: format!(
+                "编译成功但引擎没有产出 {pdf_name}（引擎请求的输入：{}）",
+                summarize(requests)
+            ),
+        });
+    }
+    // V-05：原子替换（见 [`write_pdf_atomic`]）；失败时旧 PDF 保持完整。
+    if let Err(message) = write_pdf_atomic(pdf, pdf_dst) {
+        return Err(CompileOutcome::IoError { message });
+    }
+    Ok(())
+}
+
+/// 页哈希缓存（A 的判据，下一轮用）：失败只记 debug —— 它只是优化判据，
+/// 不该让编译失败（最坏结果是下次多转换一次）。
+/// （finalize_success 原子拆分：自成功路径收尾逐字抽出，语义不变。）
+fn write_page_hash_cache(page_hashes: &[u64], pages_cache: &Path) {
+    if let Some(body) = latteset_core::xdv::format_pages_cache(page_hashes) {
+        if let Err(e) = std::fs::write(pages_cache, body) {
+            debug!(path = %pages_cache.display(), "写页哈希缓存失败（下次会多转换一次）：{e}");
+        }
+    }
+}
+
+/// D-L4b：记下**本次写出的** PDF 身份（复用路径不写：磁盘 PDF 没变，记录继续有效）。
+/// 失败只记 debug：最坏结果是下一轮保守转换一次，不该让编译失败。
+/// （finalize_success 原子拆分：自成功路径收尾逐字抽出，语义不变。）
+fn write_pdf_identity_cache(pdf_dst: &Path, pdf_id_cache: &Path, reuse_pdf: bool) {
+    if reuse_pdf {
+        return;
+    }
+    match pdf_identity(pdf_dst) {
+        Some(id) => {
+            if let Err(e) = std::fs::write(pdf_id_cache, format_pdf_identity(&id)) {
+                debug!(path = %pdf_id_cache.display(), "写 PDF 身份记录失败（下次会多转换一次）：{e}");
+            }
+        }
+        None => debug!(path = %pdf_dst.display(), "取 PDF 身份失败（下次会多转换一次）"),
     }
 }
 
