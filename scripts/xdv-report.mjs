@@ -186,19 +186,7 @@ export function parseXdv(buf, { opcodes = false, hashLength = 0 } = {}) {
       // 8192 字节前缀解出 `4674-8194` 这一页，而缓冲区只有 8192 字节。
       const end = p + 1 + len;
       if (end > buf.length) { truncated = true; break; }
-      if (opcodes) {
-        const name = OPNAME.get(o) ?? `0x${o.toString(16)}`;
-        hist.set(name, (hist.get(name) ?? 0) + 1);
-        if (o >= 239 && o <= 242 && specials.length < 12) {
-          const sizeBytes = o - 238;
-          const l = be(buf, p + 1, sizeBytes);
-          specials.push(buf.slice(p + 1 + sizeBytes, p + 1 + sizeBytes + l).toString('latin1').slice(0, 100));
-        }
-        if (o === 252 && fonts.length < 12) {
-          const nameLen = buf[p + 11];
-          fonts.push({ id: be(buf, p + 1, 4), size: be(buf, p + 5, 4), flags: be(buf, p + 9, 2), name: buf.slice(p + 12, p + 12 + nameLen).toString('latin1') });
-        }
-      }
+      if (opcodes) recordOpcodeExtras(o, buf, p, hist, specials, fonts);
       p = end;
     }
     // 页完整的**唯一**判据是"见到 eop"：只靠 while 退出区分不了"eop 正常结束"与"恰好扫到缓冲区末尾"
@@ -230,6 +218,21 @@ export function parseXdv(buf, { opcodes = false, hashLength = 0 } = {}) {
     preamble,
     ...(opcodes ? { opcodeHistogram: Object.fromEntries([...hist.entries()].sort((a, b) => b[1] - a[1])), specials, fonts } : {}),
   };
+}
+
+/** opcodes 模式：记 opcode 直方图 + 抽 special/font 样本（hist/specials/fonts 按引用累积）。 */
+function recordOpcodeExtras(o, buf, p, hist, specials, fonts) {
+  const name = OPNAME.get(o) ?? `0x${o.toString(16)}`;
+  hist.set(name, (hist.get(name) ?? 0) + 1);
+  if (o >= 239 && o <= 242 && specials.length < 12) {
+    const sizeBytes = o - 238;
+    const l = be(buf, p + 1, sizeBytes);
+    specials.push(buf.slice(p + 1 + sizeBytes, p + 1 + sizeBytes + l).toString('latin1').slice(0, 100));
+  }
+  if (o === 252 && fonts.length < 12) {
+    const nameLen = buf[p + 11];
+    fonts.push({ id: be(buf, p + 1, 4), size: be(buf, p + 5, 4), flags: be(buf, p + 9, 2), name: buf.slice(p + 12, p + 12 + nameLen).toString('latin1') });
+  }
 }
 
 /** 轮询增长中的文件：返回"每一页何时首次完整可见"。 */
