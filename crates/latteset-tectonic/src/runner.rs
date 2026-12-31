@@ -970,31 +970,7 @@ fn run_engines(
     // launcher 的借用链与 `drop(driver)` 顺序保持原样（数据在 `run` 里，不与 launcher 抢借用）。
     let engine_result = {
         let mut launcher = CoreBridgeLauncher::new(&mut driver, &mut status);
-        run_pipeline(
-            &mut launcher,
-            run.format_cached,
-            &run.shared,
-            &run.log_ring,
-            &run.format_pass,
-            run.paths.format_target.as_deref(),
-            &run.t_start,
-            &mut run.phase_ms,
-            &run.name,
-            &run.stem,
-            &run.xdv_name,
-            &run.requests,
-            &run.progress,
-            &run.pages_seen,
-            &run.paths.bib_root,
-            &run.paths.bib_sig,
-            run.wants_full,
-            &mut run.preview_painter,
-            &run.pdf_name,
-            &run.paths.pages_cache,
-            &run.pdf_dst,
-            &run.paths.pdf_id_cache,
-            run.requested_kind,
-        )
+        run_pipeline(&mut launcher, &mut run)
     };
     drop(driver);
     run.finish(engine_result)
@@ -1539,46 +1515,24 @@ struct PipelineOutputs {
 
 /// ③ format → ⑤ 排版重跑循环 → ⑥ 页哈希/转换趟 的编排（run_engines 原子拆分⑩：IIFE 闭包体
 /// 逐字外提，语义不变）。launcher 由 run_engines 构造后传入，保持 driver→launcher 借用链与
-/// `drop(driver)` 顺序；依赖值多，与 [`run_engines`] 同口径加 `too_many_arguments` 豁免。
-#[allow(clippy::too_many_arguments)]
+/// `drop(driver)` 顺序；依赖值收进 [`EngineRun`]。
 fn run_pipeline(
     launcher: &mut CoreBridgeLauncher<'_>,
-    format_cached: bool,
-    shared: &SharedCapture,
-    log_ring: &Arc<Mutex<Vec<String>>>,
-    format_pass: &AtomicBool,
-    format_target: Option<&Path>,
-    t_start: &Instant,
-    phase_ms: &mut (u128, u128, u128),
-    name: &str,
-    stem: &str,
-    xdv_name: &str,
-    requests: &Arc<Mutex<Vec<String>>>,
-    progress: &Arc<dyn CompileProgress>,
-    pages_seen: &Arc<AtomicU32>,
-    bib_root: &Path,
-    bib_sig: &Path,
-    wants_full: bool,
-    preview_painter: &mut Option<crate::preview::PartialPainter>,
-    pdf_name: &str,
-    pages_cache: &Path,
-    pdf_dst: &Path,
-    pdf_id_cache: &Path,
-    requested_kind: CompileKind,
+    run: &mut EngineRun,
 ) -> Result<PipelineOutputs, String> {
     // ③ format 自管（§3.4 第 3 步；上游 `driver.rs:1779-1844` 的 `make_format_pass`）：
     //    命中即复用；否则 initex 趟生成 → 收 dump → 落产品缓存。
     //    （run_engines 原子拆分④：分支体逐字外提到 [`run_format_pass`]，语义不变。）
-    if !format_cached {
+    if !run.format_cached {
         run_format_pass(
             launcher,
-            shared,
-            log_ring,
-            format_pass,
-            format_target,
+            &run.shared,
+            &run.log_ring,
+            &run.format_pass,
+            run.paths.format_target.as_deref(),
         )?;
     }
-    phase_ms.0 = t_start.elapsed().as_millis();
+    run.phase_ms.0 = run.t_start.elapsed().as_millis();
 
     // ⑤ 排版趟 + **重跑循环**（上游 `default_pass` 的主循环；上限 `MAX_TEX_PASSES`）
     //    （run_engines 原子拆分⑦：循环区逐字外提到 [`run_typeset_loop`]，语义不变；
@@ -1591,22 +1545,22 @@ fn run_pipeline(
         preview_paints,
     } = run_typeset_loop(
         launcher,
-        name,
-        stem,
-        xdv_name,
-        shared,
-        requests,
-        progress,
-        pages_seen,
-        bib_root,
-        bib_sig,
-        wants_full,
-        preview_painter,
-        t_start,
-        phase_ms,
+        &run.name,
+        &run.stem,
+        &run.xdv_name,
+        &run.shared,
+        &run.requests,
+        &run.progress,
+        &run.pages_seen,
+        &run.paths.bib_root,
+        &run.paths.bib_sig,
+        run.wants_full,
+        &mut run.preview_painter,
+        &run.t_start,
+        &mut run.phase_ms,
     )?;
     if let Some(tool) = unsupported_tool {
-        warn!(stem = %stem, tool, "{}", crate::BIBER_PASS_MISSING_NOTE);
+        warn!(stem = %run.stem, tool, "{}", crate::BIBER_PASS_MISSING_NOTE);
     }
     // 收敛支持位与 kind 的取值依据（不得虚报：有外部工具没跑、或跑满上限没稳定，
     // 都不能说"已收敛"）。**不再要求请求是 `Full`** —— 编辑触发档在预算内跑到稳定同样算
@@ -1617,7 +1571,7 @@ fn run_pipeline(
         passes,
         stable,
         converged,
-        requested = ?requested_kind,
+        requested = ?run.requested_kind,
         "库形态排版趟数"
     );
 
@@ -1626,15 +1580,15 @@ fn run_pipeline(
     //    计时打点 `phase_ms.2` 留在调用侧。）
     let (page_hashes, reuse_pdf) = run_page_hashes_and_conversion(
         launcher,
-        shared,
-        xdv_name,
-        pdf_name,
-        pages_cache,
-        pdf_dst,
-        pdf_id_cache,
-        wants_full,
+        &run.shared,
+        &run.xdv_name,
+        &run.pdf_name,
+        &run.paths.pages_cache,
+        &run.pdf_dst,
+        &run.paths.pdf_id_cache,
+        run.wants_full,
     )?;
-    phase_ms.2 = t_start.elapsed().as_millis();
+    run.phase_ms.2 = run.t_start.elapsed().as_millis();
     Ok(PipelineOutputs {
         converged,
         pass_count,
