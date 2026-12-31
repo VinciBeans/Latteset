@@ -1007,23 +1007,10 @@ function renderMarkdown(report) {
   return L.join("\n") + "\n";
 }
 
-// ---------------------------------------------------------------- 主流程
+// ---------------------------------------------------------------- 主流程辅助
 
-function main() {
-  if (!existsSync(CLI)) {
-    console.error(`找不到 release CLI：${CLI}\n  先跑：npm run lib:cli（需要 vcpkg 前置，见 scripts/with-tectonic-lib.ps1）`);
-    process.exit(2);
-  }
-  if (!existsSync(MANIFEST)) {
-    console.error(`缺少基准 manifest：${MANIFEST}\n  先跑：node scripts/gen-bench-projects.mjs（夹具不入库）`);
-    process.exit(2);
-  }
-  mkdirSync(TMPDIR, { recursive: true });
-  mkdirSync(CONFIG, { recursive: true });
-  mkdirSync(LOGS, { recursive: true });
-  mkdirSync(CACHE, { recursive: true });
-
-  const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
+/// 档位筛选：ONLY 过滤 → TIER_ORDER 排序 → SKIP 登记并剔除；没有匹配档位时报错退出 2。
+function selectTiers(manifest) {
   let tiers = manifest.tiers.filter((t) => !t.external);
   if (ONLY.length) tiers = tiers.filter((t) => ONLY.includes(t.name));
   tiers.sort((a, b) => TIER_ORDER.indexOf(a.name) - TIER_ORDER.indexOf(b.name));
@@ -1039,17 +1026,12 @@ function main() {
     console.error(`没有匹配的档位（可用：${manifest.tiers.filter((t) => !t.external).map((t) => t.name).join(", ")}）`);
     process.exit(2);
   }
+  return { tiers, skipped };
+}
 
-  // 每档补充 pages（测量后回填）与 class；夹具规模在编译前记录。
-  const fixtures = [];
-  for (const tier of tiers) {
-    const tex = listTex(tier.dir);
-    let bytes = 0;
-    for (const f of tex) bytes += statSync(f).size;
-    fixtures.push({ tier: tier.name, dir: rel(tier.dir), tex_files: tex.length, tex_bytes: bytes, class: tier.class, pages: null });
-  }
-
-  const report = {
+/// 报告骨架：meta（参数/环境/输出/工具信息）+ 夹具 + 档位序 + 未覆盖清单。
+function buildReportSkeleton(tiers, fixtures, skipped) {
+  return {
     case: "phase3-embedded-tectonic-release-baseline",
     generatedAt: new Date().toISOString(),
     meta: {
@@ -1087,10 +1069,10 @@ function main() {
       { item: "跨平台", status: "[未测]", reason: "仅 Windows 11 单机" },
     ],
   };
+}
 
-  // 采样开跑前清 formats，保证第一档的「跨项目」语义明确（第一档没有前序 format）。
-  cleanFormats();
-  const totalStarted = hrtimeMs();
+/// 逐档测量：跑 measureTier（异常记为 error 档）、回填 pages、打印单行结果、采集机器负载。
+function runTierMeasurements(tiers, fixtures, report) {
   let idx = 0;
   for (const tier of tiers) {
     const doCross = idx > 0;
@@ -1123,17 +1105,10 @@ function main() {
     if (loadAfter) report.meta.machine_load.push({ tier: tier.name, phase: "after", ...loadAfter });
     idx += 1;
   }
-  report.meta.total_measure_s = Math.round((hrtimeMs() - totalStarted) / 100) / 10;
+}
 
-  // 进程地板（用第一个成功档的项目目录）
-  const okTier = tiers.find((t) => report.tiers[t.name]?.status === "ok");
-  if (okTier) report.process_floor = measureFloor(okTier.dir);
-  else report.process_floor = null;
-
-  // 预算判定
-  report.budget = evaluateBudgets(report.tiers, tiers);
-
-  // 口径自证告警
+/// 口径自证告警：edit 应全命中 A 闸门、edit2 应全不命中（只查成功档）。
+function collectProtocolWarnings(report) {
   for (const x of Object.values(report.tiers)) {
     if (x.status !== "ok" || !x.protocol_checks) continue;
     if (!x.protocol_checks.edit_a_hit_all) {
@@ -1143,27 +1118,20 @@ function main() {
       report.protocol_checks_warnings.push(`\`${x.tier}\` 的 edit2 出现 A 命中（a_hit=${x.stats.edit2?.a_hit?.join("/")}，预期全 false）`);
     }
   }
+}
 
-  // 离群值汇总（保留并标注；不剔除）
+/// 离群值汇总（保留并标注；不剔除）。
+function collectOutliers(report) {
   report.outliers = [];
   for (const x of Object.values(report.tiers)) {
     for (const [cond, st] of Object.entries(x.stats || {})) {
       for (const o of st.outliers || []) report.outliers.push({ tier: x.tier, condition: cond, ...o });
     }
   }
+}
 
-  // 两轮复现比较
-  report.reproducibility = compareWith(COMPARE, report);
-
-  // 写 JSON + Markdown
-  mkdirSync(dirname(OUT_JSON), { recursive: true });
-  mkdirSync(dirname(OUT_MD), { recursive: true });
-  writeFileSync(OUT_JSON, JSON.stringify(report, null, 2), "utf8");
-  writeFileSync(OUT_MD, renderMarkdown(report), "utf8");
-  console.log(`\n原始 JSON：${rel(OUT_JSON)}`);
-  console.log(`Markdown ：${rel(OUT_MD)}`);
-
-  // 退出码：前置缺失=2；预算/复现/档失败=1（各闸门独立，不得互相覆盖）
+/// 退出码：前置缺失=2；预算/复现/档失败=1（各闸门独立，不得互相覆盖）。打印失败/预算/复现差明细。
+function computeExitCode(report) {
   const failedTiers = Object.values(report.tiers).filter((x) => x.status !== "ok");
   const budgetFails = report.budget.filter((b) => b.fail);
   const driftFail = Boolean(report.reproducibility && report.reproducibility.rows && !report.reproducibility.within_10pct);
@@ -1178,7 +1146,72 @@ function main() {
     console.log(`\n${ALLOW_OVER_BUDGET ? "⚠ (--allow-over-budget) " : "✗ "}${budgetFails.length} 档超出延迟预算：${budgetFails.map((b) => b.tier).join(", ")}`);
   }
   if (driftFail) console.log(`\n${ALLOW_DRIFT ? "⚠ (--allow-drift) " : "✗ "}两轮复现差超过 10%（${report.reproducibility.max_abs_delta_pct}%）`);
-  process.exit(exitCode);
+  return exitCode;
+}
+
+// ---------------------------------------------------------------- 主流程
+
+function main() {
+  if (!existsSync(CLI)) {
+    console.error(`找不到 release CLI：${CLI}\n  先跑：npm run lib:cli（需要 vcpkg 前置，见 scripts/with-tectonic-lib.ps1）`);
+    process.exit(2);
+  }
+  if (!existsSync(MANIFEST)) {
+    console.error(`缺少基准 manifest：${MANIFEST}\n  先跑：node scripts/gen-bench-projects.mjs（夹具不入库）`);
+    process.exit(2);
+  }
+  mkdirSync(TMPDIR, { recursive: true });
+  mkdirSync(CONFIG, { recursive: true });
+  mkdirSync(LOGS, { recursive: true });
+  mkdirSync(CACHE, { recursive: true });
+
+  const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
+  const { tiers, skipped } = selectTiers(manifest);
+
+  // 每档补充 pages（测量后回填）与 class；夹具规模在编译前记录。
+  const fixtures = [];
+  for (const tier of tiers) {
+    const tex = listTex(tier.dir);
+    let bytes = 0;
+    for (const f of tex) bytes += statSync(f).size;
+    fixtures.push({ tier: tier.name, dir: rel(tier.dir), tex_files: tex.length, tex_bytes: bytes, class: tier.class, pages: null });
+  }
+
+  const report = buildReportSkeleton(tiers, fixtures, skipped);
+
+  // 采样开跑前清 formats，保证第一档的「跨项目」语义明确（第一档没有前序 format）。
+  cleanFormats();
+  const totalStarted = hrtimeMs();
+  runTierMeasurements(tiers, fixtures, report);
+  report.meta.total_measure_s = Math.round((hrtimeMs() - totalStarted) / 100) / 10;
+
+  // 进程地板（用第一个成功档的项目目录）
+  const okTier = tiers.find((t) => report.tiers[t.name]?.status === "ok");
+  if (okTier) report.process_floor = measureFloor(okTier.dir);
+  else report.process_floor = null;
+
+  // 预算判定
+  report.budget = evaluateBudgets(report.tiers, tiers);
+
+  // 口径自证告警（见 collectProtocolWarnings）
+  collectProtocolWarnings(report);
+
+  // 离群值汇总（保留并标注；不剔除，见 collectOutliers）
+  collectOutliers(report);
+
+  // 两轮复现比较
+  report.reproducibility = compareWith(COMPARE, report);
+
+  // 写 JSON + Markdown
+  mkdirSync(dirname(OUT_JSON), { recursive: true });
+  mkdirSync(dirname(OUT_MD), { recursive: true });
+  writeFileSync(OUT_JSON, JSON.stringify(report, null, 2), "utf8");
+  writeFileSync(OUT_MD, renderMarkdown(report), "utf8");
+  console.log(`\n原始 JSON：${rel(OUT_JSON)}`);
+  console.log(`Markdown ：${rel(OUT_MD)}`);
+
+  // 退出码（前置缺失=2；预算/复现/档失败=1，各闸门独立，见 computeExitCode）
+  process.exit(computeExitCode(report));
 }
 
 main();
