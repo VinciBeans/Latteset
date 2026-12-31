@@ -87,77 +87,114 @@ fn payload_len(buf: &[u8], p: usize) -> Option<usize> {
         167..=170 => fixed((op - 166) as usize),
         171..=234 => Some(0),                // fnt_num_0..63
         235..=238 => fixed((op - 234) as usize), // fnt1..4
-        239..=242 => {
-            // xxx1..4：先长度再载荷（specials）
-            let size_bytes = (op - 238) as usize;
-            if p + 1 + size_bytes > n {
-                return None;
-            }
-            let len = be(buf, p + 1, size_bytes);
-            fixed(size_bytes + len)
-        }
-        243..=246 => {
-            // fnt_def1..4：fontnum + checksum/scale/design + area/name 长度 + 两个字符串
-            let size_bytes = (op - 242) as usize;
-            let q = p + 1 + size_bytes + 12;
-            if q + 2 > n {
-                return None;
-            }
-            let area = buf[q] as usize;
-            let name = buf[q + 1] as usize;
-            let end = q + 2 + area + name;
-            if end > n {
-                return None;
-            }
-            Some(end - p - 1)
-        }
-        247 => {
-            // pre：version + num + den + mag + k + comment
-            if p + 15 > n {
-                return None;
-            }
-            let k = buf[p + 14] as usize;
-            fixed(14 + k)
-        }
+        239..=242 => payload_len_xxx(buf, p, n, op),
+        243..=246 => payload_len_fnt_def(buf, p, n, op),
+        247 => payload_len_pre(buf, p, n),
         248 => fixed(28),                    // post（定长）
         249 => fixed(9),                     // post_post（4 字节回指 + id + 至少 4 个 0xDF）
-        252 => {
-            // define_native_font
-            if p + 12 > n {
-                return None;
-            }
-            let flags = be(buf, p + 9, 2) as u16;
-            let name_len = buf[p + 11] as usize;
-            let mut len = 4 + 4 + 2 + 1 + name_len + 4; // font_num + size + flags + nameLen + name + faceIndex
-            for f in [NATIVE_COLORED, NATIVE_EXTEND, NATIVE_SLANT, NATIVE_EMBOLDEN] {
-                if flags & f != 0 {
-                    len += 4;
-                }
-            }
-            fixed(len)
-        }
-        253 => {
-            // set_glyphs：width(i32) + n(u16) + n×x(i32) + n×y(i32) + n×gid(u16)
-            if p + 7 > n {
-                return None;
-            }
-            let cnt = be(buf, p + 5, 2);
-            fixed(6 + cnt * 10)
-        }
-        254 => {
-            // set_text_and_glyphs：nChars(u16) + chars + width(i32) + nGlyphs(u16) + x[] + y[] + gid[]
-            if p + 3 > n {
-                return None;
-            }
-            let n_chars = be(buf, p + 1, 2);
-            let q = p + 3 + n_chars * 2;
-            if q + 6 > n {
-                return None;
-            }
-            let n_glyphs = be(buf, q + 4, 2);
-            fixed(q + 6 + n_glyphs * 10 - p - 1)
-        }
+        252 => payload_len_native_font(buf, p, n),
+        253 => payload_len_set_glyphs(buf, p, n),
+        254 => payload_len_set_text_and_glyphs(buf, p, n),
         _ => Some(UNKNOWN_OP),
+    }
+}
+
+/// `xxx1..4`（opcode 239..=242）：先读 `size_bytes` 字节的长度字段，再按它算整条载荷。
+fn payload_len_xxx(buf: &[u8], p: usize, n: usize, op: u8) -> Option<usize> {
+    // xxx1..4：先长度再载荷（specials）
+    let size_bytes = (op - 238) as usize;
+    if p + 1 + size_bytes > n {
+        return None;
+    }
+    let len = be(buf, p + 1, size_bytes);
+    let total = size_bytes + len;
+    if p + 1 + total > n {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+/// `fnt_def1..4`（opcode 243..=246）：fontnum + checksum/scale/design + area/name 长度 + 两个字符串。
+fn payload_len_fnt_def(buf: &[u8], p: usize, n: usize, op: u8) -> Option<usize> {
+    let size_bytes = (op - 242) as usize;
+    let q = p + 1 + size_bytes + 12;
+    if q + 2 > n {
+        return None;
+    }
+    let area = buf[q] as usize;
+    let name = buf[q + 1] as usize;
+    let end = q + 2 + area + name;
+    if end > n {
+        return None;
+    }
+    Some(end - p - 1)
+}
+
+/// `pre`（opcode 247）：version + num + den + mag + k + comment。
+fn payload_len_pre(buf: &[u8], p: usize, n: usize) -> Option<usize> {
+    if p + 15 > n {
+        return None;
+    }
+    let k = buf[p + 14] as usize;
+    let total = 14 + k;
+    if p + 1 + total > n {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+/// `define_native_font`（opcode 252）：font_num + size + flags + nameLen + name + faceIndex（+ 可选字段）。
+fn payload_len_native_font(buf: &[u8], p: usize, n: usize) -> Option<usize> {
+    if p + 12 > n {
+        return None;
+    }
+    let flags = be(buf, p + 9, 2) as u16;
+    let name_len = buf[p + 11] as usize;
+    let mut len = 4 + 4 + 2 + 1 + name_len + 4; // font_num + size + flags + nameLen + name + faceIndex
+    for f in [NATIVE_COLORED, NATIVE_EXTEND, NATIVE_SLANT, NATIVE_EMBOLDEN] {
+        if flags & f != 0 {
+            len += 4;
+        }
+    }
+    if p + 1 + len > n {
+        None
+    } else {
+        Some(len)
+    }
+}
+
+/// `set_glyphs`（opcode 253）：width(i32) + n(u16) + n×x(i32) + n×y(i32) + n×gid(u16)。
+fn payload_len_set_glyphs(buf: &[u8], p: usize, n: usize) -> Option<usize> {
+    if p + 7 > n {
+        return None;
+    }
+    let cnt = be(buf, p + 5, 2);
+    let total = 6 + cnt * 10;
+    if p + 1 + total > n {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+/// `set_text_and_glyphs`（opcode 254）：nChars(u16) + chars + width(i32) + nGlyphs(u16) + x[] + y[] + gid[]。
+fn payload_len_set_text_and_glyphs(buf: &[u8], p: usize, n: usize) -> Option<usize> {
+    if p + 3 > n {
+        return None;
+    }
+    let n_chars = be(buf, p + 1, 2);
+    let q = p + 3 + n_chars * 2;
+    if q + 6 > n {
+        return None;
+    }
+    let n_glyphs = be(buf, q + 4, 2);
+    let total = q + 6 + n_glyphs * 10 - p - 1;
+    if p + 1 + total > n {
+        None
+    } else {
+        Some(total)
     }
 }
 
