@@ -8,6 +8,11 @@
     use crate::fs::TokioFs;
     use latteset_core::settings::model::CompileOverrides;
     use latteset_core::settings::TectonicSettings;
+    use latteset_core::settings::{
+        NoticeLevel, ENGINE_UNIFIED_NOTICE_ID, ENGINE_UNIFIED_NOTICE_MESSAGE,
+        FORM_EMBEDDED_NOTICE_ID, FORM_EMBEDDED_NOTICE_MESSAGE, SUBPROCESS_FORM_REMOVED_NOTICE_ID,
+        SUBPROCESS_FORM_REMOVED_NOTICE_MESSAGE,
+    };
 
     /// 每个用例一个独立临时目录（含 `<pid>`，避免并行测试互相踩）。
     fn temp_dir(tag: &str) -> PathBuf {
