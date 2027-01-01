@@ -173,8 +173,8 @@ fn build_app_builder() -> tauri::Builder<tauri::Wry> {
 fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
-            commands::open_project,
-            commands::get_project,
+            commands::project::open_project,
+            commands::project::get_project,
             commands::files::list_dir,
             commands::files::read_file,
             commands::files::save_all,
