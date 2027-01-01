@@ -54,8 +54,6 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  openSync,
-  closeSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -63,61 +61,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { hrtimeMs, r1, median, stats, dirStats, listTex, parsePhase, parsePasses, parseFormatPath } from "./bench-util.mjs";
+import { hrtimeMs, r1, median, stats, dirStats, listTex } from "./bench-util.mjs";
 import { summarizeCondition } from "./bench-stats.mjs";
 import { renderMarkdown } from "./bench-markdown.mjs";
 import { HERE, ROOT, CLI, BENCH_ROOT, MANIFEST, PHASE3, TMPDIR, SAMPLES, DEBOUNCE_MS, PREVIEW_MS, OUT_JSON, OUT_MD, COMPARE, ALLOW_OVER_BUDGET, ALLOW_DRIFT, ONLY, SKIP, SKIP_REASON, BUNDLE, BUNDLE_ABS, CACHE, FORMATS, CONFIG, LOGS, TIER_ORDER, BUDGET, PROTOCOL, CONDITION_ORDER, ENV } from "./bench-embedded-config.mjs";
-
-// ---------------------------------------------------------------- 工具
-
-const rel = (p) => p.replace(ROOT + "\\", "").replaceAll("\\", "/");
-
-/**
- * 跑一次 CLI。返回墙钟 + 解析后的 JSON + stderr 里的分阶段/趟数日志。
- * stdout/stderr 用 fd 重定向到文件（沙箱下管道 stdio 会 EPERM）。
- */
-function runCli(args, { logPrefix, timeoutMs = 600_000 } = {}) {
-  const outPath = `${logPrefix}.json`;
-  const errPath = `${logPrefix}.err`;
-  const outFd = openSync(outPath, "w");
-  const errFd = openSync(errPath, "w");
-  const t0 = hrtimeMs();
-  const r = spawnSync(CLI, args, {
-    cwd: ROOT,
-    env: ENV,
-    stdio: ["ignore", outFd, errFd],
-    timeout: timeoutMs,
-    windowsHide: true,
-  });
-  const wallMs = hrtimeMs() - t0;
-  closeSync(outFd);
-  closeSync(errFd);
-
-  const stdout = readFileSync(outPath, "utf8");
-  const stderr = readFileSync(errPath, "utf8");
-  let json = null;
-  try {
-    json = JSON.parse(stdout);
-  } catch {
-    json = null;
-  }
-  const compile = json && json.compile ? json.compile : null;
-  const phase = parsePhase(stderr);
-  return {
-    wall_ms: r1(wallMs),
-    exit_code: r.status ?? -1,
-    timed_out: r.error?.code === "ETIMEDOUT",
-    json,
-    compile,
-    phase,
-    passes_log: parsePasses(stderr),
-    format_generated: /format 已生成并落产品缓存/.test(stderr),
-    format_path: parseFormatPath(stderr),
-    log_json: rel(outPath),
-    log_err: rel(errPath),
-    stderr_bytes: Buffer.byteLength(stderr),
-  };
-}
+import { rel, runCli } from "./bench-tools.mjs";
 
 // ---------------------------------------------------------------- 清理与编辑
 
