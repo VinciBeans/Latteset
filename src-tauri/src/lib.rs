@@ -190,7 +190,7 @@ fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::theme::set_window_theme,
-            commands::compile_math,
+            commands::math::compile_math,
             commands::licenses::open_licenses,
         ])
         .events(tauri_specta::collect_events![
