@@ -9,7 +9,6 @@
    缩放：工具条 − / % / + / 适应宽度 + Ctrl+滚轮；高亮与反向定位跟随当前缩放。 -->
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import * as pdfjsLib from "pdfjs-dist";
 import { usePreviewStore } from "../stores/preview";
 import { useSyncTex } from "../composables/useSyncTex";
@@ -17,6 +16,7 @@ import { useDraftLayer } from "../composables/useDraftLayer";
 import { usePreviewRenderer } from "../composables/usePreviewRenderer";
 import { usePreviewNavigation } from "../composables/usePreviewNavigation";
 import { usePreviewGeometry, PAGE_WINDOW } from "../composables/usePreviewGeometry";
+import { usePreviewLoader } from "../composables/usePreviewLoader";
 
 const preview = usePreviewStore();
 const { inverse } = useSyncTex();
@@ -46,12 +46,8 @@ let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
 const numPages = ref(0);
 const currentPageIdx = ref(1);
 let scrollTop = 0;
-/** 加载序号：并发 pdf-updated 时旧加载被取代（destroy 引发的 aborted 忽略）。 */
-let loadSeq = 0;
 /** 组件是否已卸载：在途 load/渲染/点击不再写全局或操作 doc。 */
 let unmounted = false;
-/** 是否已做过首次“适应宽度”：只有首次加载自动 fit，之后保留用户手动缩放。 */
-let fittedOnce = false;
 
 // ---------- 分页 DOM 引用（模板 ref 回调，仅挂载窗口内的页有值） ----------
 const pageEls: (HTMLElement | null)[] = [];
@@ -65,24 +61,8 @@ const pageHighlights: (HTMLElement | null)[] = [];
 const structuralEpoch = ref(0);
 /** 上次加载的**文档身份**：判断“同文件内容重载”（复用 DOM/页高） vs “换文档”（重建）。 */
 let lastDocPath = "";
-/**
- * 上一次加载取的是**编译中的部分 PDF**（roadmap ㉞）。
- *
- * 为什么单独记一位：部分 PDF 的页字节来自**中间趟**，与权威 PDF 不可比。`changed_pages` 是
- * 相对**上一份权威 PDF** 算的，而画布上此刻留的是部分 PDF 的位图 ⇒ 拿它复用会留下错页。
- * 所以"预览过"这件事必须让下一轮（权威产物落地那轮）也走全量重绘。
- */
-let lastLoadWasPreview = false;
 /** 插桩统计：本次 reload 实际完成绘制的页数（与渲染引擎共享，doRenderPage 递增）。 */
 const renderStats = { pagesRendered: 0 };
-/**
- * 本次 reload **复用旧 canvas、跳过重绘**的页数（插桩）。
- *
- * 依据（docs/archive/research/incremental-edit-x-dvi.md 的功能点 C）：XDV 的页是自包含字节区间，
- * 页哈希相同 ⇔ 该页的排版结果逐字节未变；后端把"变化页集合"随 pdf-updated 一起发来，
- * 未变化的页其 canvas 位图仍然有效 → 不必重画。
- */
-let pagesReusedThisLoad = 0;
 
 // ---------- 页高缓存（scale=1）与前缀和：虚拟化占位 + 窗口计算 + 滚动保持 ----------
 /** 各页 scale=1 高度（下标 1..N，0 占位）。同文件内容重载保留 → 布局稳定。 */
@@ -166,149 +146,43 @@ const {
   updateWindow,
 });
 
-/**
- * 加载 PDF；带滚动恢复。同文件内容重载复用 DOM/页高，换文档才重建。
- *
- * **身份与字节来源分开**（roadmap ㉞）：编译中屏幕上放的是**部分 PDF**（另一个文件），但它
- * 属于**同一篇文档** ⇒ 身份仍取权威路径（首编无权威产物时才用它兜底）。这样换帧不会走
- * "换文档"分支：不重建 canvas DOM、不重置页高、滚动位置不动。
- */
-async function load() {
-  const mySeq = ++loadSeq;
-  const identity = preview.docIdentity;
-  const path = preview.sourcePath;
-  if (!path || !identity) {
-    // 没有任何可显示的来源（例如首编在预览态里失败/被中止后退出预览态）：把视图清干净，
-    // 否则 `.pages` 会留着上一次的残页、与空态提示同时出现。
-    numPages.value = 0;
-    lastDocPath = "";
-    renderedScale.clear();
-    return;
-  }
-  /** 本次的字节来自**编译中的部分 PDF**（中间趟的产物，与权威 PDF 不可比）。 */
-  const isPreviewLoad = preview.livePreview !== null;
-  const keepScroll = scrollTop;
-  renderStats.pagesRendered = 0;
-  pagesReusedThisLoad = 0;
-  try {
-    const t0 = performance.now();
-    const resp = await fetch(convertFileSrc(path));
-    const data = await resp.arrayBuffer();
-    const tFetch = performance.now();
-    const byteLen = data.byteLength;
-    loadingTask?.destroy().catch(() => {});
-    // 中文 PDF 的 CMap 字体映射（缺失报 cMapUrl 错误，文字渲染失败）；
-    // 必须绝对 URL：worker 内相对路径会基于 worker 脚本 URL（asset 协议）解析导致 404
-    loadingTask = pdfjsLib.getDocument({
-      data,
-      cMapUrl: new URL("/pdfjs/cmaps/", document.baseURI).href,
-      cMapPacked: true,
-    });
-    doc = await loadingTask.promise;
-    const tParse = performance.now();
-    if (unmounted || mySeq !== loadSeq) return; // 组件已卸载或已被更新的加载取代
-    // 切换文档：取消并等待所有在途渲染结束（旧 doc 的 RenderTask 不允许继续写画布）
-    await cancelAllRenders();
-    const isSameFile = identity === lastDocPath;
-    if (!isSameFile) {
-      // 换文档：重建 canvas DOM（全新 2D context）并清空页高缓存
-      structuralEpoch.value++;
-      lastDocPath = identity;
-      pageH1.length = 0;
-      pageH1[0] = 0;
-      prefixH1.length = 0;
-      prefixH1[0] = 0;
-    }
-    const totalPages = doc.numPages;
-    numPages.value = totalPages;
-    // 草案层：本次 PDF 就是"当前真值" ⇒ 清草案、把缓冲快照设为 diff 基线、后台重建文本行索引
-    clearDraft();
-    syncBaseline();
-    void buildLineIndex(true);
-    // 页高数组补足到新总页数（同文件重载保留已有页高 → 布局/滚动稳定）
-    if (pageH1.length < totalPages + 1) pageH1.length = totalPages + 1;
-    // 哪些页需要重绘？
-    //   - 换文档 / 页信息不可判定（pages == 0）/ 页数与上次不一致 → **全部重绘**（现状，保守）；
-    //   - 同文件 + 页数一致 + 有变化页集合 → **只让变化页失效**，其余页沿用旧 canvas 位图。
-    //     安全依据：页哈希相同 ⇒ 页字节等价 ⇒ 页尺寸与内容都不变（页数也一致时不可能错位）。
-    //   - **编译中预览**（roadmap ㉞）→ 一律全量重绘：那份字节来自中间趟，`changed_pages` 是相对
-    //     上一份**权威** PDF 算的，两者不能混用（混用会把"中间趟的旧页"留在屏幕上）。上一轮若是
-    //     预览，本轮（权威产物落地）同样全量重绘，理由相同。
-    applyPageReuse(isSameFile, isPreviewLoad, totalPages);
-    await renderLoaded(keepScroll);
-    if (unmounted) return; // 卸载后不再写全局/标题
-    const tDone = performance.now();
-    const timing = {
-      reload: mySeq,
-      file: path.split(/[\\/]/).pop() || path,
-      /** 本次取的是编译中的部分 PDF（roadmap ㉞）——端到端读数的判据之一。 */
-      live: isPreviewLoad,
-      pages: numPages.value,
-      bytes: byteLen,
-      fetch: Math.round(tFetch - t0),
-      parse: Math.round(tParse - tFetch),
-      render: Math.round(tDone - tParse),
-      total: Math.round(tDone - t0),
-      pagesRendered: renderStats.pagesRendered,
-      pagesReused: pagesReusedThisLoad,
-    };
-    (window as any).__previewLastReload = timing; // 端到端测试读取
-    // A-03：文档标题埋点**只留给开发构建**。生产（Tauri v2）不把 document.title 同步到窗口标题，
-    // 用户看不到它；留着只会在最显眼的表面写内部计时。观测通道以 `__previewLastReload` 为准。
-    if (import.meta.env.DEV) {
-      document.title = `Latteset | reload ${timing.total}ms (fetch ${timing.fetch} parse ${timing.parse} render ${timing.render}) pages ${timing.pages} rendered ${timing.pagesRendered} reused ${timing.pagesReused}${isPreviewLoad ? " LIVE" : ""}`;
-    }
-    console.log(
-      `[preview] reload#${mySeq} ${timing.file}${isPreviewLoad ? "（编译中预览）" : ""} pages=${timing.pages} bytes=${timing.bytes} ` +
-        `fetch=${timing.fetch}ms parse=${timing.parse}ms render=${timing.render}ms ` +
-        `total=${timing.total}ms pagesRendered=${timing.pagesRendered} pagesReused=${timing.pagesReused}`
-    );
-  } catch (e) {
-    if (unmounted || mySeq !== loadSeq) return; // 已卸载或被取代的加载忽略
-    console.error("PDF 加载失败：", e);
-  }
-}
-
-/** 决定哪些页需要重绘并更新复用缓存（判定依据见 load 调用点上方注释）。 */
-function applyPageReuse(isSameFile: boolean, isPreviewLoad: boolean, totalPages: number) {
-  const changed = new Set(preview.changedPages ?? []);
-  const canReuse =
-    isSameFile &&
-    !isPreviewLoad &&
-    !lastLoadWasPreview &&
-    preview.pagesTotal > 0 &&
-    preview.pagesTotal === totalPages;
-  if (canReuse) {
-    for (const n of changed) renderedScale.delete(n);
-    // 插桩：本次能复用的页数 = 原本已渲染、且不在变化集合里的页
-    pagesReusedThisLoad = [...renderedScale.keys()].filter((n) => n <= totalPages).length;
-  } else {
-    renderedScale.clear();
-  }
-  lastLoadWasPreview = isPreviewLoad;
-}
-
-/** 渲染刚载入的文档：夹取页码 → 首次适应宽度 → 挂载窗口 → 渲染 → 恢复滚动 → 等渲染链落盘。 */
-async function renderLoaded(keepScroll: number) {
-  currentPageIdx.value = Math.min(currentPageIdx.value, numPages.value);
-  if (!fittedOnce) {
-    fittedOnce = true;
-    await fitWidth();
-  }
-  updateWindow(keepScroll);
-  await nextTick(); // 等 v-for 按窗口挂载/卸载
-  renderNearViewport();
-  // 后台预热高度（不阻塞首屏）
-  void warmHeights();
-  if (container.value) container.value.scrollTop = keepScroll;
-  updateCurrentPage();
-  // 恢复后再渲染一次（字体加载可能改变布局）
-  await nextTick();
-  renderNearViewport();
-  // 等本次挂载窗口的渲染链全部落盘（真实 canvas 绘制耗时）。
-  // 原实现 render=setup 时间、pagesRendered 恒为 0，无法反映渲染瓶颈（modules.md §12）。
-  await Promise.allSettled([...renderChainByPage.values()]);
-}
+// 加载编排（v1）：fetch → pdf.js 解析 → 换/同文档判定 → 草案基线 → 复用/重绘判定 → 渲染落定
+// ——逐字外移为 usePreviewLoader（模块拆分）。同名解构回组件，调用点（监听/onMounted）零改动。
+const { load } = usePreviewLoader({
+  getDoc: () => doc,
+  setDoc: (d) => {
+    doc = d;
+  },
+  getLoadingTask: () => loadingTask,
+  setLoadingTask: (t) => {
+    loadingTask = t;
+  },
+  getUnmounted: () => unmounted,
+  getScrollTop: () => scrollTop,
+  getLastDocPath: () => lastDocPath,
+  setLastDocPath: (p) => {
+    lastDocPath = p;
+  },
+  numPages,
+  structuralEpoch,
+  currentPageIdx,
+  container,
+  pageH1,
+  prefixH1,
+  renderedScale,
+  renderChainByPage,
+  renderStats,
+  cancelAllRenders,
+  renderNearViewport,
+  warmHeights,
+  clearDraft,
+  syncBaseline,
+  buildLineIndex,
+  fitWidth,
+  updateCurrentPage,
+  updateWindow,
+  preview,
+});
 
 // pdf-updated → 重载
 watch(
