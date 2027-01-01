@@ -36,48 +36,11 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(HERE, "..");
-const LIC_ROOT = join(ROOT, "src-tauri", "resources", "licenses");
-const LICENSES = join(LIC_ROOT, "LICENSES");
-const SOURCES = join(LIC_ROOT, "sources");
-const PATCHES = join(LIC_ROOT, "patches");
-const DATA = join(LIC_ROOT, "data");
-const NOTICE = join(LIC_ROOT, "THIRD-PARTY-NOTICES.md");
-const MANIFEST = join(LIC_ROOT, "manifest.json");
-const BUNDLE_DIR = join(ROOT, "test_file", "tectonic-bundle");
-const BUNDLE_ZIP = join(ROOT, "src-tauri", "resources", "tectonic-bundle.zip");
-const PATCH_SRC = join(ROOT, "test_file", "tectonic-src", "bundles", "bundles", "texlive2024-0312", "patches", "texlive");
-const TL = "C:\\texlive\\2026\\texmf-dist";
-const TLPDB = "C:\\texlive\\2026\\tlpkg\\texlive.tlpdb";
-const VCPKG_SHARE = join(ROOT, "test_file", "vcpkg", "installed", "x64-windows-static-release", "share");
-const FANDOL_SRC = join(ROOT, "test_file", "phase3", "t21-src", "fandol-src");
-const FANDOL_COMMIT = "b93300821373d3092e378e57ae22ecb8e9082c62";
-const FANDOL_REPO = "https://github.com/Yixf-Self/fandol-fonts";
-
-const args = process.argv.slice(2);
-const CHECK = args.includes("--check");
-const COLLECT = args.includes("--collect");
-const log = (m) => console.log(`[make-notices] ${m}`);
-const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
-
-const posix = (p) => p.split("\\").join("/");
-const rel = (p) => posix(relative(LIC_ROOT, p));
-
-function walk(dir, base = dir, out = []) {
-  if (!existsSync(dir)) return out;
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, e.name);
-    if (e.isDirectory()) walk(full, base, out);
-    else if (e.isFile()) out.push(posix(relative(base, full)));
-  }
-  return out;
-}
-const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
-const writeJson = (p, v) => {
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(v, null, 2) + "\n");
-};
+import {
+  BUNDLE_DIR, BUNDLE_ZIP, CHECK, COLLECT, DATA, FANDOL_COMMIT, FANDOL_REPO, FANDOL_SRC,
+  HERE, LIC_ROOT, LICENSES, MANIFEST, NOTICE, PATCH_SRC, PATCHES, ROOT, SOURCES, TL, TLPDB,
+  VCPKG_SHARE, log, posix, readJson, rel, sha256, walk, writeJson,
+} from "./notices-env.mjs";
 
 // ---------------------------------------------------------------- collect
 
