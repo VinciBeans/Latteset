@@ -8,7 +8,7 @@
    SyncTeX：高亮 overlay 绘制（跟随对应页）；点击反向定位。
    缩放：工具条 − / % / + / 适应宽度 + Ctrl+滚轮；高亮与反向定位跟随当前缩放。 -->
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as pdfjsLib from "pdfjs-dist";
 import { usePreviewStore } from "../stores/preview";
 import { useSyncTex } from "../composables/useSyncTex";
@@ -17,6 +17,7 @@ import { usePreviewRenderer } from "../composables/usePreviewRenderer";
 import { usePreviewNavigation } from "../composables/usePreviewNavigation";
 import { usePreviewGeometry, PAGE_WINDOW } from "../composables/usePreviewGeometry";
 import { usePreviewLoader } from "../composables/usePreviewLoader";
+import { usePreviewInteractions } from "../composables/usePreviewInteractions";
 
 const preview = usePreviewStore();
 const { inverse } = useSyncTex();
@@ -193,89 +194,35 @@ watch(
   }
 );
 
-// 挂载窗口变化 → 更新 DOM 后按需渲染
-watch(mountedPages, async () => {
-  await nextTick();
-  renderNearViewport();
+// 交互层（v1）：挂载窗口/高亮/点击/滚动/resize 的外部刺激接线——逐字外移为 usePreviewInteractions（模块拆分）。
+// 同名解构回组件，模板绑定（@click/@scroll）与生命周期调用点零改动。
+const { onCanvasClick, onScroll, setupResizeObserver, disposeResizeObs } = usePreviewInteractions({
+  getDoc: () => doc,
+  getUnmounted: () => unmounted,
+  setScrollTop: (v) => {
+    scrollTop = v;
+  },
+  pageEls,
+  pageCanvases,
+  pageHighlights,
+  pageH1,
+  numPages,
+  mountStart,
+  mountEnd,
+  renderedScale,
+  scale,
+  container,
+  PAGE_WINDOW,
+  renderPage,
+  knowHeight,
+  toPdfPoint,
+  renderNearViewport,
+  inverse,
+  updateWindow,
+  updateCurrentPage,
+  mountedPages,
+  preview,
 });
-
-// 高亮 overlay（SyncTeX 正向）：放到对应页的 wrap 内。若目标页不在挂载窗口则临时扩展窗口。
-watch(
-  () => preview.highlight,
-  async (h) => {
-    for (const box of pageHighlights) if (box) box.style.display = "none";
-    if (!h || !doc) return;
-    if (h.page < 1 || h.page > numPages.value) return;
-    if (h.page < mountStart.value || h.page > mountEnd.value) {
-      const mid = Math.max(1, Math.min(h.page, numPages.value));
-      mountStart.value = Math.max(1, mid - PAGE_WINDOW);
-      mountEnd.value = Math.min(numPages.value, mid + PAGE_WINDOW);
-      await nextTick();
-    }
-    const box = pageHighlights[h.page];
-    const canvas = pageCanvases[h.page];
-    if (!box || !canvas) return;
-    // 保证该页已渲染（若远离视口则临时渲染；renderPage 现返回 promise，await 等渲染完成 + 页高落定）
-    if (renderedScale.get(h.page) !== scale.value) {
-      await renderPage(h.page);
-      await nextTick(); // 等布局稳定（canvas 尺寸/页高已记录）
-    }
-    const page = await doc.getPage(h.page);
-    // synctex 的 y 从页面顶部起算，pdf.js 的坐标从底部起算——翻转（2026-08 实测）
-    const pdfPt = await toPdfPoint(page, h.x, h.y);
-    const viewport = page.getViewport({ scale: scale.value });
-    const pt = viewport.convertToViewportPoint(pdfPt[0], pdfPt[1]);
-    box.style.display = "block";
-    box.style.left = `${pt[0] - 25}px`;
-    box.style.top = `${pt[1] - 10}px`;
-    box.style.width = "50px";
-    box.style.height = "20px";
-    // 滚动阅读区，使高亮点居中（一次到位：确保目标页及之前页高已知 + 瞬间定位，
-    // 避免 smooth 动画中途布局变化导致跳不到位）
-    const pageEl = pageEls[h.page];
-    const c = container.value;
-    if (pageEl && c) {
-      for (let p = mountStart.value; p <= h.page; p++) if (!pageH1[p]) await knowHeight(p);
-      const pageRect = pageEl.getBoundingClientRect();
-      const cRect = c.getBoundingClientRect();
-      const targetY = pageRect.top + pt[1]; // 高亮中心（页面坐标系，viewTop 起算）
-      const targetX = pageRect.left + pt[0];
-      c.scrollTo({
-        top: c.scrollTop + (targetY - cRect.top) - cRect.height / 2,
-        left: c.scrollLeft + (targetX - cRect.left) - cRect.width / 2,
-        behavior: "auto",
-      });
-    }
-  }
-);
-
-// 点击 → SyncTeX 反向（modules.md §5.3）
-async function onCanvasClick(pageNum: number, e: MouseEvent) {
-  if (!doc) return;
-  const canvas = pageCanvases[pageNum];
-  if (!canvas) return;
-  // 卸载期间点击：getPage/inverse 可能拒绝或操作已销毁的 doc → 吞掉并退出（不产生未处理 rejection）。
-  try {
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const page = await doc.getPage(pageNum);
-    const viewport = page.getViewport({ scale: scale.value });
-    const clickPt = viewport.convertToPdfPoint(x, y);
-    // pdf.js 坐标底部起算 → synctex 顶部起算（翻转）
-    const vp1 = page.getViewport({ scale: 1 });
-    await inverse(pageNum, clickPt[0], vp1.height - clickPt[1]);
-  } catch (err) {
-    if (!unmounted) console.error("SyncTeX 反向定位失败：", err);
-  }
-}
-
-function onScroll(e: Event) {
-  scrollTop = (e.target as HTMLElement).scrollTop;
-  updateWindow();
-  renderNearViewport();
-  updateCurrentPage();
-}
 
 function setPageEl(n: number, el: HTMLElement | null) {
   pageEls[n] = el;
@@ -287,18 +234,6 @@ function setHighlightEl(n: number, el: HTMLElement | null) {
   pageHighlights[n] = el;
 }
 
-/** 容器尺寸变化（面板/窗口缩放）：重算窗口并按需渲染。 */
-let resizeObs: ResizeObserver | null = null;
-function setupResizeObserver() {
-  resizeObs?.disconnect();
-  if (!container.value) return;
-  resizeObs = new ResizeObserver(() => {
-    updateWindow();
-    renderNearViewport();
-    updateCurrentPage();
-  });
-  resizeObs.observe(container.value);
-}
 
 onMounted(() => {
   setupResizeObserver();
@@ -309,8 +244,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true;
   clearTimeout(syncNoteTimer);
-  resizeObs?.disconnect();
-  resizeObs = null;
+  disposeResizeObs();
   // 取消在途渲染任务（避免卸载后仍向已卸载的 canvas 写像素），并显式销毁加载任务
   cancelAllRenders().catch(() => {});
   loadingTask?.destroy().catch(() => {});
