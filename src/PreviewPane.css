@@ -1,0 +1,119 @@
+.preview-root { display: flex; flex-direction: column; height: 100%; }
+.preview-toolbar {
+  display: flex; align-items: center; gap: 6px;
+  flex: 0 0 auto;
+  height: 32px; padding: 0 10px;
+  background: var(--card);
+  border-bottom: 1.5px solid var(--line);
+}
+.zoom-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 26px; height: 22px;
+  padding: 0 8px;
+  background: var(--card);
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 13px; font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.zoom-btn:hover:not(:disabled) { border-color: var(--blueberry); color: var(--blueberry); background: rgba(var(--blueberry-rgb), 0.06); }
+.zoom-btn:disabled { opacity: 0.4; cursor: default; }
+.zoom-btn.fit { font-size: 11.5px; font-weight: 550; }
+.zoom-pct {
+  min-width: 44px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-dim);
+}
+.toolbar-sep { width: 1.5px; height: 14px; background: var(--line-soft); margin: 0 2px; }
+/* SyncTeX 提示：靠右、单行省略，避免顶掉分页指示器 */
+.sync-note {
+  margin-left: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 9px;
+  border-radius: 5px;
+  background: var(--tint-mango-weak);
+  color: var(--warn-ink);
+  font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 编译中预览（roadmap ㉞）：进度语义用信息色（与状态栏"排版中"同族），与 sync-note 的警示色区分开 */
+.live-preview {
+  margin-left: 10px;
+  padding: 2px 9px;
+  border-radius: 5px;
+  background: var(--tint-blueberry-weak);
+  color: var(--blueberry);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.page-indicator {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 4px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+.page-input {
+  width: 40px; height: 22px;
+  padding: 0 4px;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.12s;
+}
+.page-input:focus { border-color: var(--blueberry); }
+.page-input::-webkit-inner-spin-button,
+.page-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.page-total { color: var(--ink-faint); }
+
+/* 点阵网格纸：呼应“写作的方格纸” */
+.preview-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background:
+    radial-gradient(var(--tint-blueberry) 1.2px, transparent 1.2px) 0 0 / 20px 20px,
+    var(--paper);
+}
+.empty { padding: 56px 24px; color: var(--ink-faint); text-align: center; }
+.empty-icon { font-size: 38px; display: block; }
+.empty-title { display: block; margin-top: 12px; font-size: 14px; font-weight: 700; color: var(--ink-dim); }
+.empty-hint { display: block; margin-top: 6px; font-size: 12px; }
+/* 垂直 padding 移入上/下占位（虚拟化），仅保留水平 padding */
+.pages { padding: 0 16px; }
+.spacer { width: 100%; }
+.page-wrap {
+  position: relative;
+  margin: 0 auto 18px;
+  width: fit-content;
+  border-radius: 3px;
+  box-shadow: 0 6px 28px rgba(var(--shadow-rgb), 0.18), 0 1px 4px rgba(var(--shadow-rgb), 0.12);
+  outline: 1px solid var(--line);
+}
+/* canvas 块级、充满 .page-wrap 保留高度；避免内联基线缝隙（releasePage 置 0×0 时仅影响宽高，布局仍由 wrap 高度驱动） */
+.page-wrap canvas { display: block; }
+/* 草案层：改动行的近似预览（白底重绘 + 草稿下划线）。absolute 叠在页 canvas 上；
+   pointer-events: none ⇒ 不挡 canvas 的点击反向定位。 */
+.draft-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.highlight {
+  display: none;
+  position: absolute;
+  background: rgba(var(--mango-rgb), 0.4);
+  border: 1.5px solid var(--warn-line);
+  pointer-events: none;
+}
