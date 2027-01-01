@@ -1,0 +1,166 @@
+/* FileTree.vue 的 scoped 样式（模块拆分：自 FileTree.vue 逐字外移，经 <style scoped src> 引入——
+ * 作用域属性仍由 FileTree.vue 的模板元素携带，级联与匹配行为不变）。 */
+
+.file-tree {
+  height: 100%;
+  background: var(--card);
+  user-select: none;
+}
+.tree-panel { display: flex; flex-direction: column; height: 100%; }
+.panel-title {
+  display: flex; align-items: center; gap: 7px;
+  flex: 0 0 auto;
+  height: 32px; padding: 0 14px;
+  font-size: 11px; font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--ink-dim);
+  border-bottom: 1.5px solid var(--line-soft);
+}
+.panel-icon { font-size: 12px; }
+.tree-scroll { flex: 1 1 auto; overflow: auto; padding: 6px 0 14px; font-size: 13px; }
+.empty { display: flex; justify-content: center; padding: 36px 10px 0; }
+.empty-card {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  max-width: 100%;
+  padding: 20px 12px;
+  border: 1.5px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+.empty-icon { font-size: 26px; }
+.empty-title { font-size: 12.5px; font-weight: 600; color: var(--ink-dim); }
+.empty-hint { font-size: 11.5px; }
+
+/* 新建入口（㊺）：**贴资源管理器这一列的右缘**，不跟着标题文字走
+   —— `margin-left:auto` 把它推到面板右侧（`.panel-title` 是 flex 行）。
+   只有**一个**入口：建文件还是建文件夹在下面那行的小切换里选。 */
+.new-file {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  opacity: 0.75;
+}
+.new-file:hover { opacity: 1; }
+.new-row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; }
+.new-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: inherit;
+}
+/* 类型切换：两个小图标按钮（`mousedown.prevent` 保住输入框焦点，点它不会当成"失焦取消"） */
+.new-kind { display: flex; flex: 0 0 auto; gap: 2px; }
+.kind-btn {
+  width: 24px;
+  height: 23px;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  cursor: pointer;
+  opacity: 0.55;
+}
+.kind-btn:hover { opacity: 0.85; }
+.kind-btn.on {
+  opacity: 1;
+  border-color: var(--blueberry);
+  background: var(--card-2);
+  box-shadow: inset 0 0 0 1px var(--blueberry);
+}
+.new-error {
+  padding: 2px 8px 6px;
+  font-size: 11px;
+  color: var(--rose, #d1547e);
+  white-space: pre-wrap;
+}
+
+/* 搜索栏（㊾）：树上方一条窄输入框；命中数只在搜索时出现（不占平时的地方） */
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  margin: 6px 8px 0;
+  padding: 0 6px;
+  height: 25px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.search-row:focus-within { border-color: var(--blueberry); }
+.search-icon { font-size: 10px; opacity: 0.55; }
+.search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.search-clear {
+  border: none;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.search-clear:hover { color: var(--ink); }
+.search-count {
+  flex: 0 0 auto;
+  padding: 4px 10px 0;
+  font-size: 10.5px;
+  color: var(--ink-faint);
+}
+
+/* 右键菜单（㊺）：透明蒙层接住"点别处关掉"，菜单本体固定定位在光标处 */
+.ctx-backdrop { position: fixed; inset: 0; z-index: 100; }
+.ctx-menu {
+  position: fixed;
+  min-width: 168px;
+  padding: 4px;
+  background: var(--card);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 12px 32px var(--scrim-weak), 3px 3px 0 var(--tint-ink-weak);
+}
+.ctx-title {
+  padding: 5px 8px 6px;
+  font-size: 11px;
+  color: var(--ink-faint);
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-item:hover { background: var(--card-2); }
