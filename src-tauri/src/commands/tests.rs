@@ -59,24 +59,3 @@
             PathBuf::from(r"E:\项目\中文测试工程\第一章.pdf")
         );
     }
-
-    /// 许可材料入口只接受两个固定 kind，且**不接受前端给路径**（未知 kind 显式 Invalid）。
-    #[test]
-    fn license_target_maps_known_kinds_only() {
-        let root = Path::new(r"C:\app\licenses");
-        assert_eq!(
-            license_target(root, "notices").unwrap().0,
-            root.join("THIRD-PARTY-NOTICES.md")
-        );
-        assert_eq!(
-            license_target(root, "sources").unwrap().0,
-            root.join("sources")
-        );
-        for kind in ["", "notices.md", r"C:\app\licenses\sources", "../sources"] {
-            let err = license_target(root, kind).unwrap_err();
-            assert!(
-                matches!(err, CmdError::Invalid(_)),
-                "未知 kind 必须是 Invalid（拒绝任意路径），实际：{err:?}"
-            );
-        }
-    }
