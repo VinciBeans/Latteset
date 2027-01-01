@@ -374,13 +374,33 @@ jobs:
         run: ./scripts/with-tectonic-lib.ps1 -Mode test
 
   # ───────────────────────────────────────────────────────────────────────────
+  # 代码规模核查（轻量、零依赖）：`scripts/check-code-limits.mjs` 度量具名函数 ≤100 行、
+  # 模块 ≤300 行，违规即退出码 1。与 `check` 同档（run_linux != 'false' 时运行；纯文档 PR
+  # 跳过——文档不改代码规模）。结果并入 `ci-gate`，违规经汇总门禁拦截合并。
+  code-limits:
+    name: Code size limits
+    needs: changes
+    # `!= 'false'` 而非 `== 'true'`：changes job 失败/输出为空时默认照跑（fail-safe 全量）。
+    if: needs.changes.outputs.run_linux != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check code size limits (函数 ≤ 100 行，模块 ≤ 300 行)
+        run: node scripts/check-code-limits.mjs
+
+  # ───────────────────────────────────────────────────────────────────────────
   # 汇总门禁（唯一「必过」检查）：needs 全部分档作业；if: always() 保证上游被 skip 或
   # fail 时它仍运行并产出 check run。success/skipped 放行，failure/cancelled 拦截合并。
   # ⚠ 本 job 的 name（"CI gate"）即 ruleset required_status_checks 的 context，改名需同步。
   ci-gate:
     name: CI gate
     runs-on: ubuntu-latest
-    needs: [changes, check, build-windows, build-windows-tests]
+    needs: [changes, code-limits, check, build-windows, build-windows-tests]
     if: always()
     steps:
       - name: Aggregate upstream results
