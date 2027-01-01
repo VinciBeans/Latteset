@@ -14,6 +14,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import { usePreviewStore } from "../stores/preview";
 import { useSyncTex } from "../composables/useSyncTex";
 import { useDraftLayer } from "../composables/useDraftLayer";
+import { usePreviewRenderer } from "../composables/usePreviewRenderer";
 import { usePreviewGeometry, PAGE_WINDOW } from "../composables/usePreviewGeometry";
 
 const preview = usePreviewStore();
@@ -36,7 +37,6 @@ const container = ref<HTMLElement | null>(null);
 const scale = ref(1.5);
 const SCALE_MIN = 0.5;
 const SCALE_MAX = 4;
-const RENDER_MARGIN = 800; // 视口外预渲染/释放的边距（px）
 
 
 let doc: pdfjsLib.PDFDocumentProxy | null = null;
@@ -56,14 +56,6 @@ let fittedOnce = false;
 const pageEls: (HTMLElement | null)[] = [];
 const pageCanvases: (HTMLCanvasElement | null)[] = [];
 const pageHighlights: (HTMLElement | null)[] = [];
-/** 已渲染页：页码 → 渲染时的 scale（换缩放后需重绘）。 */
-const renderedScale = new Map<number, number>();
-/** 在途渲染任务：页码 → RenderTask。pdf.js 不允许同一 canvas 并发渲染——
- *  编译重载/缩放/IO+预渲染双触发时，必须先取消在途任务再启动新的，
- *  否则两个 RenderTask 交错写同一个 2D context 会把页面画黑/花屏。 */
-const renderTaskByPage = new Map<number, pdfjsLib.RenderTask>();
-/** 每页串行渲染链：同页渲染严格 FIFO，杜绝同 canvas 交叉。 */
-const renderChainByPage = new Map<number, Promise<void>>();
 /**
  * canvas 代次（结构性重建）：**仅缩放 / 换文档（文件路径变化）时 +1**，强制 v-for 重建
  * canvas DOM（全新 2D context，物理排除被取消渲染残留 transform 状态的“黑底/文字反转”）。
@@ -80,8 +72,8 @@ let lastDocPath = "";
  * 所以"预览过"这件事必须让下一轮（权威产物落地那轮）也走全量重绘。
  */
 let lastLoadWasPreview = false;
-/** 本次 reload 实际完成绘制的页数（插桩统计：诊断重载渲染成本）。 */
-let pagesRenderedThisLoad = 0;
+/** 插桩统计：本次 reload 实际完成绘制的页数（与渲染引擎共享，doRenderPage 递增）。 */
+const renderStats = { pagesRendered: 0 };
 /**
  * 本次 reload **复用旧 canvas、跳过重绘**的页数（插桩）。
  *
@@ -96,8 +88,6 @@ let pagesReusedThisLoad = 0;
 const pageH1: number[] = [0];
 /** 前缀和：prefixH1[i] = 前 i 页（1..i）scale=1 高度和。 */
 const prefixH1: number[] = [0];
-/** 高度预热任务序号（防重入/过期）。 */
-let heightWarmId = 0;
 /** 虚拟化窗口：当前需挂载的页码范围。 */
 const mountStart = ref(1);
 const mountEnd = ref(1);
@@ -120,139 +110,30 @@ const {
   syncBaseline,
 } = useDraftLayer({ numPages, scale, mountedPages, getDoc: () => doc, getLastDocPath: () => lastDocPath });
 
-/** 取消某页在途渲染并等其完全结束（pdf.js 要求：cancel 后必须等 promise settle
- *  才能开始新的 render，否则两个任务仍会交错写同一个 2D context —— 页面画黑）。 */
-async function cancelRender(pageNum: number) {
-  const t = renderTaskByPage.get(pageNum);
-  if (!t) return;
-  renderTaskByPage.delete(pageNum);
-  try {
-    t.cancel();
-  } catch {
-    /* 已完成/已取消 */
-  }
-  try {
-    await t.promise;
-  } catch {
-    /* 被取消：正常路径 */
-  }
-}
-
-/** 取消全部在途渲染并等待结束（文档重载时调用，避免旧 doc 的渲染继续写画布）。 */
-async function cancelAllRenders() {
-  for (const pageNum of [...renderTaskByPage.keys()]) {
-    await cancelRender(pageNum);
-  }
-}
-
-/** synctex 坐标（顶部起算）→ pdf.js PDF 坐标（底部起算）。 */
-async function toPdfPoint(page: pdfjsLib.PDFPageProxy, x: number, yTop: number): Promise<[number, number]> {
-  const vp1 = page.getViewport({ scale: 1 });
-  return [x, vp1.height - yTop];
-}
-
-/** 渲染指定页：入队到该页串行链（严格 FIFO），避免同 canvas 并发渲染。
- *  返回该页渲染链，供 caller await（如 SyncTeX 跳转需在渲染完成、页高落定后再定位）。 */
-function renderPage(pageNum: number): Promise<void> | undefined {
-  if (!doc || !pageCanvases[pageNum]) return;
-  if (renderedScale.get(pageNum) === scale.value) return; // 已是最新
-  const prev = renderChainByPage.get(pageNum) ?? Promise.resolve();
-  const next = prev
-    .then(() => doRenderPage(pageNum))
-    .catch(() => {
-      /* 上一环失败不影响后续 */
-    });
-  renderChainByPage.set(pageNum, next);
-  return next;
-}
-
-/** 实际渲染（串行链内执行）：取消并等待旧任务结束后再画。 */
-async function doRenderPage(pageNum: number) {
-  if (!doc || !pageCanvases[pageNum]) return;
-  if (renderedScale.get(pageNum) === scale.value) return; // 已是最新
-  await cancelRender(pageNum);
-  const page = await doc.getPage(pageNum);
-  const canvas = pageCanvases[pageNum]!;
-  const viewport = page.getViewport({ scale: scale.value });
-  const dpr = window.devicePixelRatio || 1;
-  setHeight(pageNum, viewport.height / scale.value); // 记录 scale=1 页高（布局/占位用）
-  canvas.width = Math.floor(viewport.width * dpr);
-  canvas.height = Math.floor(viewport.height * dpr);
-  canvas.style.width = `${viewport.width}px`;
-  canvas.style.height = `${viewport.height}px`;
-  // 关键：canvas 物理像素 = viewport × dpr，必须传 dpr 变换，否则内容按 1x 绘制，
-  // 只占 canvas 左上角 1/dpr（高 DPI 下内容偏左上、缩水）。
-  const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
-  const task = page.render({ canvas, viewport, transform });
-  renderTaskByPage.set(pageNum, task);
-  try {
-    await task.promise;
-    // 完成时若未被更新任务替换，记录已完成
-    if (renderTaskByPage.get(pageNum) === task) {
-      renderTaskByPage.delete(pageNum);
-      renderedScale.set(pageNum, scale.value);
-      pagesRenderedThisLoad++; // 插桩
-    }
-  } catch {
-    // 被取消或被取代：不留置 renderedScale（等待下次渲染）
-    if (renderTaskByPage.get(pageNum) === task) renderTaskByPage.delete(pageNum);
-  }
-}
-
-/** 释放远处页面：清空 canvas 尺寸，等待滚回时重绘。 */
-function releasePage(pageNum: number) {
-  if (!pageCanvases[pageNum]) return;
-  void cancelRender(pageNum);
-  const canvas = pageCanvases[pageNum]!;
-  canvas.width = 0;
-  canvas.height = 0;
-  renderedScale.delete(pageNum);
-}
-
-/** 渲染挂载窗口内视口附近的所有页（含边距），远离视口的释放。 */
-function renderNearViewport() {
-  if (!doc || !numPages.value || !container.value) return;
-  const rect = container.value.getBoundingClientRect();
-  for (let n = mountStart.value; n <= mountEnd.value; n++) {
-    const el = pageEls[n];
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    const near = r.bottom >= rect.top - RENDER_MARGIN && r.top <= rect.bottom + RENDER_MARGIN;
-    if (near) {
-      void renderPage(n);
-    } else {
-      releasePage(n); // 含未渲染页（释放为幂等 no-op），确保重载后远处不残留旧内容
-    }
-  }
-}
-
-/** 预热各页 scale=1 高度（后台/分片，不阻塞首屏），使占位 & 窗口 & 滚动恢复尽早精确。 */
-async function warmHeights() {
-  if (!doc) return;
-  const N = numPages.value;
-  const myId = ++heightWarmId;
-  // 先当前窗口，再全量
-  const windowPages: number[] = [];
-  for (let n = mountStart.value; n <= mountEnd.value; n++) if (!pageH1[n]) windowPages.push(n);
-  for (const n of windowPages) {
-    if (myId !== heightWarmId) return;
-    await knowHeight(n);
-  }
-  for (let n = 1; n <= N; n++) {
-    if (myId !== heightWarmId) return;
-    if (!pageH1[n]) await knowHeight(n);
-  }
-}
-async function knowHeight(n: number) {
-  if (!doc || pageH1[n]) return;
-  try {
-    const page = await doc.getPage(n);
-    const vp = page.getViewport({ scale: 1 });
-    setHeight(n, vp.height);
-  } catch {
-    /* 单页获取失败不影响其他 */
-  }
-}
+// 渲染引擎（v1）：pdf.js 逐页渲染 / 视口预渲染 / 页高预热——逐字外移为 usePreviewRenderer（模块拆分）。
+// 同名解构回组件，所有既有调用点（导航/加载/监听/synctex）零改动。
+const {
+  renderPage,
+  cancelAllRenders,
+  renderNearViewport,
+  warmHeights,
+  knowHeight,
+  toPdfPoint,
+  renderedScale,
+  renderChainByPage,
+} = usePreviewRenderer({
+  getDoc: () => doc,
+  scale,
+  numPages,
+  container,
+  pageEls,
+  pageCanvases,
+  mountStart,
+  mountEnd,
+  pageH1,
+  setHeight,
+  renderStats,
+});
 
 /** 更新当前页（视口中心所在页），用于 fitWidth/高亮等。 */
 function updateCurrentPage() {
@@ -365,7 +246,7 @@ async function load() {
   /** 本次的字节来自**编译中的部分 PDF**（中间趟的产物，与权威 PDF 不可比）。 */
   const isPreviewLoad = preview.livePreview !== null;
   const keepScroll = scrollTop;
-  pagesRenderedThisLoad = 0;
+  renderStats.pagesRendered = 0;
   pagesReusedThisLoad = 0;
   try {
     const t0 = performance.now();
@@ -426,7 +307,7 @@ async function load() {
       parse: Math.round(tParse - tFetch),
       render: Math.round(tDone - tParse),
       total: Math.round(tDone - t0),
-      pagesRendered: pagesRenderedThisLoad,
+      pagesRendered: renderStats.pagesRendered,
       pagesReused: pagesReusedThisLoad,
     };
     (window as any).__previewLastReload = timing; // 端到端测试读取
