@@ -38,8 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use latteset_core::log_parser::{
-    DiagnosisKind, MessageKind, TimeoutEvidence, diagnose, diagnose_timeout, pages_typeset,
-    parse_log, source_release_hint,
+    DiagnosisKind, TimeoutEvidence, diagnose_timeout, pages_typeset, source_release_hint,
 };
 use latteset_core::project::FileSystem;
 use latteset_core::scheduler::{CompileProgress, CompileRunner, NoProgress};
@@ -55,6 +54,24 @@ use tracing::{debug, info, warn};
 use crate::bundle::{BundleSource, bundle_digest, open_bundle};
 use crate::io::{SharedCapture, TectonicIo, new_capture};
 use crate::status::ProgressStatus;
+
+mod capture;
+mod convergence;
+mod helpers;
+mod pdf_identity;
+
+use capture::{capture_bytes, capture_text, captured_pages};
+use convergence::{
+    capture_len, quick_pass_allowed, rerun_snapshot, seed_previous_intermediates, MAX_TEX_PASSES,
+    QUICK_CONVERGENCE_BUDGET, QUICK_FIRST_PASS_MAX, QUICK_MAX_PASSES, TIMEOUT_CANCEL_GRACE,
+};
+use helpers::{entries_from_log, input_name, log_tail, root_stem};
+pub(crate) use pdf_identity::{
+    format_pdf_identity, full_reuse_enabled, pdf_identity, pdf_identity_cache_path,
+    pdf_unchanged_since_we_wrote_it, should_reuse_pdf,
+};
+#[cfg(test)]
+pub(crate) use pdf_identity::parse_pdf_identity;
 
 /// 中间产物目录（与子进程档 `-o tmp` 一致）。
 const OUT_DIR: &str = "tmp";
@@ -97,257 +114,6 @@ impl TectonicLibRunner {
         self.only_cached = only_cached;
         self
     }
-}
-
-/// 根文件相对项目根的名字（posix 分隔）。
-fn input_name(root_file: &Path, project_root: &Path) -> String {
-    root_file
-        .strip_prefix(project_root)
-        .unwrap_or(root_file)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-fn root_stem(root_file: &Path) -> String {
-    root_file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "main".to_owned())
-}
-
-/// `.log` 文本 → 错误条目（终态含警告，诊断走 core 的 `diagnose`）。
-/// 库形态的日志来自**我们 I/O 层捕获的 `<stem>.log`**。
-fn entries_from_log(text: &str, warnings: bool) -> Vec<ErrorEntry> {
-    parse_log(text)
-        .into_iter()
-        .filter(|m| warnings || m.kind == MessageKind::Error)
-        .map(|m| ErrorEntry {
-            message: m.message.clone(),
-            file: m.file.clone(),
-            line: m.line,
-            kind: ErrorKind::ContentError,
-            diagnosis: diagnose(&m),
-        })
-        .collect()
-}
-
-/// 引擎状态环的尾部（失败时补一行证据，与 IoError 分支同口径）。
-fn log_tail(log_ring: &Arc<Mutex<Vec<String>>>) -> String {
-    let ring = log_ring.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let tail: Vec<String> = ring.iter().rev().take(5).cloned().collect();
-    if tail.is_empty() {
-        String::new()
-    } else {
-        format!("；引擎状态尾部：{}", tail.join(" | "))
-    }
-}
-
-/// 捕获表里 XDV 的**已完成页数**（页进度事件的产端，D3③）。
-///
-/// 内嵌形态没有子进程 stdout 可扫 `[N]`（那是子进程形态的页标记通道），但捕获表里的
-/// `<stem>.xdv` 就是**权威页表**：`core::xdv::complete_pages` 直接在字节流上切完整页。
-/// 每趟排版收尾调一次（O(XDV 字节)，与一次页哈希同量级），数值变大才发事件。
-fn captured_pages(shared: &SharedCapture, xdv_name: &str) -> u32 {
-    let bytes = capture_bytes(shared, xdv_name).unwrap_or_default();
-    latteset_core::xdv::complete_pages(&bytes).len().try_into().unwrap_or(u32::MAX)
-}
-
-
-/// 重跑上限（上游 `DEFAULT_MAX_TEX_PASSES = 6`）：防"每趟都在变"的文档把编译拖死。
-const MAX_TEX_PASSES: usize = 6;
-
-/// **编辑触发档的收敛预算**（2026-09-15）：把「草稿」从固定档变成**判定结果**。
-///
-/// 编辑触发的请求原先无条件单趟即停（"引用/目录落后一趟"就是草稿的语义，由 ㉘ 的
-/// 「引用待更新」+ 空闲收敛兜底）。库形态里这个前提不成立：重跑循环与中间产物指纹本来就在，
-/// 而"这一趟到底落没落后"是**可判定**的 ⇒ 让它在预算内自己跑到稳定，收敛就报 `Full`。
-/// 前端 `draft` 取自**实际**强度（`scheduler/actor.rs` 终态按 `outcome.kind` 报）⇒ 不亮提示，
-/// 且 `useIdleConvergence` 只看 `draft` ⇒ 也不会再排一次多余的 Full。
-///
-/// 预算取 2000 ms **与前端空闲收敛的 `DELAY_MS` 同值**：编辑触发档只要能在"那 2 s 等待"之内
-/// 收敛，就严格优于"先给落后档、等 2 s 再补一趟"。超预算（或第 1 趟本身就慢，见
-/// [`QUICK_FIRST_PASS_MAX`]）⇒ 停在草稿态，行为与今天完全一致。
-const QUICK_CONVERGENCE_BUDGET: Duration = Duration::from_millis(2000);
-
-/// 编辑触发档最多跑几趟（`Full` 的上限仍是 [`MAX_TEX_PASSES`]）。
-/// 取 3 的依据：实测冷启收敛档最坏就是 3 趟（`cite` 夹具 954 ms），再多就该交给空闲收敛。
-const QUICK_MAX_PASSES: usize = 3;
-
-/// 编辑触发档"继续追收敛"的**额外前提：第 1 趟本身要够快**（= [`QUICK_CONVERGENCE_BUDGET`] 的一半，
-/// 关系由单测钉住 —— `Duration` 的除法不是 const fn，这里只能写字面量）。
-///
-/// 为什么不能只看总预算：预算是**跑完一趟之后**才检查的。实测反例（125 页 / 462 KB 夹具，
-/// 2026-09-15）：一趟 1.7 s，`elapsed < 预算` 成立 ⇒ 又跑了一趟，两次共 **3846 ms**，而中间产物
-/// 仍在变 ⇒ 最终还是 `Quick`（草稿态）。也就是说只看总预算时，大文档要**白付一趟**才能回到原行为。
-///
-/// 所以文档一旦"一趟就接近预算"，就停在草稿态（与 ㉘ 原样一致），正确性交给空闲收敛去追。
-/// 1 s 的取舍：一趟 ≤1 s 的文档，"编辑触发档自己收敛"（1–3 趟、≤2 s）严格快于
-/// "草稿 + 2 s 等待 + 再补一趟"；一趟 >1 s 的文档，多跑一趟的代价已经吃掉全部好处。
-const QUICK_FIRST_PASS_MAX: Duration = Duration::from_millis(1000);
-
-/// 超时后给协作式取消的**收尾等待**：置标志 → 引擎在下一个 I/O 回调处中止 → `.log`/状态环
-/// 才完整。超过这个上界就不再等（引擎可能卡在 C 侧一段长计算里，那正是需要如实报告的情形）。
-const TIMEOUT_CANCEL_GRACE: Duration = Duration::from_millis(1500);
-
-/// 编辑触发档还能不能再跑一趟（纯函数：单测直接打边界）。
-///
-/// `passes` 是**已经跑完**的趟数（≥1），`first_pass` 是第 1 趟的墙钟，`loop_elapsed` 从排版循环
-/// 开始计时（不含 format 趟 —— 冷缓存生成 `.fmt` 的开销不该吃掉编辑触发档的额度）。
-fn quick_pass_allowed(passes: usize, first_pass: Duration, loop_elapsed: Duration) -> bool {
-    passes < QUICK_MAX_PASSES
-        && first_pass < QUICK_FIRST_PASS_MAX
-        && loop_elapsed < QUICK_CONVERGENCE_BUDGET
-}
-
-/// 快照 rerun 相关中间产物的内容摘要（名字 → 摘要）。两趟之间比较它决定要不要再跑。
-///
-/// 覆盖哪些后缀见 [`crate::RERUN_EXTENSIONS`]（那张表同时决定"哪些 `tmp/` 副本可以当输入"）。
-fn rerun_snapshot(shared: &SharedCapture) -> std::collections::BTreeMap<String, u64> {
-    use std::hash::{Hash, Hasher};
-    let c = shared.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out = std::collections::BTreeMap::new();
-    for (name, data) in c.files.iter() {
-        if crate::RERUN_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            data.hash(&mut h);
-            out.insert(name.clone(), h.finish());
-        }
-    }
-    out
-}
-
-/// 把**上一趟留在 `tmp/` 的中间产物预热进内存层**。
-///
-/// 为什么需要：重跑判据是"这一趟写出来的 vs 这一趟开始前已有的"，而"开始前已有的"如果不含
-/// `tmp/` 里的上一趟副本，就永远是空的 ⇒ **每次编译都必跑 2 趟**（实测：清 tmp 后 2 趟、
-/// 不清也是 2 趟）。预热之后，重复编译一份**已经收敛**的文档只需 1 趟。
-///
-/// 与 [`TectonicIo::disk_path`] 的 `tmp/` 兜底是同一件事的两面：那个让引擎读得到，
-/// 这个让重跑判据看得见。两处都用 [`crate::RERUN_EXTENSIONS`]，不会漂移。
-///
-/// **必须递归**：`\include` 分章时子目录里也有要回读的中间产物（`chapters/chNN.aux`），
-/// 只看 `tmp/` 顶层会让它们每趟都算"新出现" ⇒ 多文件档永远收敛不了（实测：28 页 8 章档
-/// 去掉递归后每轮都稳定多跑一趟排版）。键要用引擎的**相对名**（正斜杠），
-/// 否则 `chapters\ch01.aux` 与引擎写的 `chapters/ch01.aux` 对不上、预热等于没做。
-fn seed_previous_intermediates(shared: &SharedCapture, tmp_dir: &Path) {
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    let mut stack = vec![tmp_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue; // 首次编译没有 tmp/，正常
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            let Ok(rel) = path.strip_prefix(tmp_dir) else {
-                continue;
-            };
-            let name = rel.to_string_lossy().replace('\\', "/");
-            if crate::RERUN_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) {
-                found.push((name, path));
-            }
-        }
-    }
-    // 读盘在锁外做完再入库：捕获表的锁在编译期是热的，不该抱着它做 IO。
-    let mut c = shared.lock().unwrap_or_else(|e| e.into_inner());
-    for (name, path) in found {
-        if let Ok(bytes) = std::fs::read(&path) {
-            c.files.insert(name, bytes);
-        }
-    }
-}
-
-/// 捕获表里某个输出已写的字节数。
-fn capture_len(shared: &SharedCapture, name: &str) -> usize {
-    shared.lock().unwrap_or_else(|e| e.into_inner()).files.get(name).map_or(0, Vec::len)
-}
-
-/// PDF 产物身份（大小 + mtime 纳秒）：证明"磁盘上的 `<stem>.pdf` 仍是我们上次写出的那一份"。
-///
-/// 为什么需要它（D-L4b）：A 闸门原来只对 Quick 生效，Full 一定重跑转换（"完整刷新一遍"）。
-/// 产品已批准 Full 在**页哈希全同**时也跳过转换；但"页哈希相同"只证明排版结果没变，**不证明**
-/// 项目根那个 PDF 还是我们产出的 —— 用户可能手改/替换过它。所以再加一道磁盘身份判据：
-/// 上次转换成功后把 PDF 的 `(len, mtime)` 记进 `tmp/<stem>.tectonic.pdfid`；下次只有当磁盘
-/// PDF 的身份与记录一致（未被手改/替换/删除）才复用。缺记录（老项目/清过 tmp）⇒ 保守转换一次。
-///
-/// **已知限制（T22 B4，已接受）**：判据是 `(len, mtime_ns)`，不哈希 PDF 内容。若有人手工改 PDF
-/// 且**同时**伪造出完全相同长度与 mtime（常规编辑/复制/另存都会改 mtime），则检测不到、会错误复用。
-/// 这是需要刻意伪造的低风险场景；不引入整份 PDF 哈希是为了不给每次 Full 复用加一次 O(PDF) 读 + 哈希。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PdfIdentity {
-    len: u64,
-    mtime_ns: u128,
-}
-
-/// 取磁盘文件的产物身份；文件不存在/不是文件/时间戳不可读 ⇒ `None`（= 不能证明可复用）。
-fn pdf_identity(path: &Path) -> Option<PdfIdentity> {
-    let md = std::fs::metadata(path).ok()?;
-    if !md.is_file() {
-        return None;
-    }
-    let mtime_ns = md.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
-    Some(PdfIdentity { len: md.len(), mtime_ns })
-}
-
-/// PDF 身份记录的落点：`<tmp>/<stem>.tectonic.pdfid`（与页哈希缓存同目录；不进 `tmp/` 以外的任何地方）。
-fn pdf_identity_cache_path(tmp_dir: &Path, stem: &str) -> PathBuf {
-    tmp_dir.join(format!("{stem}.{}.pdfid", latteset_core::types::ENGINE_ID))
-}
-
-/// 身份记录的口径版本（与页哈希缓存一样带首行标记；不认识就当"没有记录"⇒ 保守转换）。
-const PDF_IDENTITY_VERSION: &str = "v1";
-
-fn format_pdf_identity(id: &PdfIdentity) -> String {
-    format!("{PDF_IDENTITY_VERSION}\n{}\t{}\n", id.len, id.mtime_ns)
-}
-
-fn parse_pdf_identity(text: &str) -> Option<PdfIdentity> {
-    let mut lines = text.lines();
-    if lines.next()?.trim() != PDF_IDENTITY_VERSION {
-        return None;
-    }
-    let line = lines.find(|l| !l.trim().is_empty())?;
-    let (len, mtime) = line.trim().split_once('\t')?;
-    Some(PdfIdentity { len: len.parse().ok()?, mtime_ns: mtime.parse().ok()? })
-}
-
-/// A 闸门的第三条件：磁盘 PDF 与上次记录的产物身份一致（未被手工改/替换/删除）。
-fn pdf_unchanged_since_we_wrote_it(pdf: &Path, identity_cache: &Path) -> bool {
-    let cached = std::fs::read_to_string(identity_cache)
-        .ok()
-        .and_then(|t| parse_pdf_identity(&t));
-    cached.zip(pdf_identity(pdf)).is_some_and(|(recorded, on_disk)| recorded == on_disk)
-}
-
-/// 功能点 **A** 的判据（D-L4b：Quick/Full 共用）：页逐页相同 **且** 磁盘 PDF 仍是上次产出的那一份。
-///
-/// 反例全部挡住：`prev` 为 `None`（首轮/口径不符）或页数/页序不同（`prev == Some(hashes)`）、
-/// 空表（"无法判定"，不是"零页"）、PDF 被手工改/替换/删除（身份不一致）。
-fn should_reuse_pdf(hashes: &[u64], prev: Option<&[u64]>, pdf_identity_ok: bool) -> bool {
-    !hashes.is_empty() && prev == Some(hashes) && pdf_identity_ok
-}
-
-/// `LATTESET_A_FULL=0|false|off|no` 可关掉"Full 也复用"（A/B 复核用；默认开 = 产品已批准行为）。
-fn full_reuse_enabled() -> bool {
-    match std::env::var("LATTESET_A_FULL") {
-        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
-    }
-}
-
-
-/// 捕获表里某个输出的字节（页哈希要用**原始字节**，不能走文本解码）。
-fn capture_bytes(shared: &SharedCapture, name: &str) -> Option<Vec<u8>> {
-    shared.lock().unwrap_or_else(|e| e.into_inner()).files.get(name).cloned()
-}
-
-/// 捕获表里某个输出的文本（有损解码：`.blg`/`.log` 不保证合法 UTF-8）。
-fn capture_text(shared: &SharedCapture, name: &str) -> String {
-    let c = shared.lock().unwrap_or_else(|e| e.into_inner());
-    c.files.get(name).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
 }
 
 /// 跑一趟 TeX（上游 `tex_pass` 每次新建一个引擎实例，这里照抄）。
