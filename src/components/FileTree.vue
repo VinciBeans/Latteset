@@ -2,21 +2,16 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useProjectStore } from "../stores/project";
-import { useEditorStore } from "../stores/editor";
-import { useSettingsStore } from "../stores/settings";
-import { ipc } from "../services/ipc";
-import { isUnder, relativize, samePath, toSlashes } from "../services/paths";
-import { errorText } from "../services/errors";
+import { relativize, toSlashes } from "../services/paths";
 import { fuzzyMatch } from "../services/fuzzy";
 import type { DirEntryInfo, DocKind, DocLanguage } from "../bindings";
 import FileTreeItem from "./FileTreeItem.vue";
 import NewFileWizard from "./NewFileWizard.vue";
-import { useFileTreeCreate } from "../composables/useFileTreeCreate";
 import ConfirmDialog from "./ConfirmDialog.vue";
+import { useFileTreeCreate } from "../composables/useFileTreeCreate";
+import { useFileTreeOps } from "../composables/useFileTreeOps";
 
 const project = useProjectStore();
-const editor = useEditorStore();
-const settings = useSettingsStore();
 
 /** 右键菜单（位置 + 落点 + 目标节点）；菜单项由本组件渲染 —— 只有它知道项目根与创建流程。 */
 const menu = ref<{
@@ -35,6 +30,11 @@ const {
   startCreate, cancelCreate, submitCreate, onWizardConfirm, onWizardFolder,
 } = useFileTreeCreate(menu);
 
+const {
+  pendingDelete, deleteBusy, deleteError, renamingPath, deleteLines,
+  askDelete, confirmDelete, startRename, submitRename,
+} = useFileTreeOps(menu, createError, relativeToRoot);
+
 /** 右键：目录 ⇒ 建在它里面；文件 ⇒ 建在它所在的目录里。 */
 function openMenu(payload: { x: number; y: number; path: string; isDir: boolean; name: string }) {
   if (!project.project) return;
@@ -50,138 +50,6 @@ function openMenu(payload: { x: number; y: number; path: string; isDir: boolean;
   };
 }
 
-// ---- ㊼ 删除：悬停垃圾桶 → 二次确认 → 递归删除 + 编辑器收口 ----
-
-/** 待确认的删除目标（非空 = 弹窗开着）。 */
-const pendingDelete = ref<{ path: string; isDir: boolean; name: string; count: number } | null>(null);
-const deleteBusy = ref(false);
-const deleteError = ref("");
-
-/** 目录里有多少个文件（从**已有的树**里数，不额外读盘）：确认弹窗要把后果讲清楚。 */
-function countFilesUnder(path: string): number {
-  return project.tree.filter((e) => !e.is_dir && isUnder(e.path, path)).length;
-}
-
-function askDelete(payload: { path: string; isDir: boolean; name: string }) {
-  if (!project.project) return;
-  deleteError.value = "";
-  pendingDelete.value = {
-    ...payload,
-    count: payload.isDir ? countFilesUnder(payload.path) : 0,
-  };
-}
-
-/** 确认弹窗的行文案：**先说要删什么，再说后果**（目录要报里面有多少个文件）。 */
-const deleteLines = computed(() => {
-  const d = pendingDelete.value;
-  if (!d) return [];
-  const lines = [`${d.isDir ? "文件夹" : "文件"}：${d.name}`];
-  if (d.isDir) {
-    lines.push(
-      d.count > 0
-        ? `它里面还有 ${d.count} 个文件，会一起删除（不可撤销）。`
-        : "该文件夹是空的（删除不可撤销）。"
-    );
-  } else {
-    lines.push("删除后不可撤销（Latteset 没有回收站）。");
-  }
-  return lines;
-});
-
-async function confirmDelete() {
-  const d = pendingDelete.value;
-  const root = project.project?.root;
-  if (!d || !root) return;
-  deleteBusy.value = true;
-  deleteError.value = "";
-  try {
-    await ipc.deletePath(d.path);
-    // 编辑器收口：先关标签（目录要连子文件一起关）——文件已经没了，留着标签点进去只会报错
-    editor.closeTabsUnder(d.path);
-    pendingDelete.value = null;
-    await project.refreshTree();
-    await afterTreeMutation(d.path, null);
-  } catch (e) {
-    // 留窗给重试：把后端那句人话摆在弹窗里（路径被占用、权限不足等）
-    deleteError.value = errorText(e);
-  } finally {
-    deleteBusy.value = false;
-  }
-}
-
-// ---- ㊽ 改名：右键 → 行内输入 → 同目录改名 + 路径重映射 ----
-
-const renamingPath = ref("");
-const renameError = ref("");
-
-function startRename(path: string) {
-  menu.value = null;
-  createError.value = "";
-  renameError.value = "";
-  renamingPath.value = path;
-}
-
-async function submitRename(payload: { path: string; name: string }) {
-  const root = project.project?.root;
-  if (!root) return;
-  renamingPath.value = "";
-  const parent = payload.path.slice(0, Math.max(0, payload.path.lastIndexOf("/")));
-  const target = `${parent}/${payload.name}`;
-  try {
-    const newPath = await ipc.renamePath(payload.path, target);
-    // 打开着的标签/缓冲/脏标记整体搬到新路径（漏掉的话：改名后编辑被当成外部修改、保存写回旧路径）
-    editor.remapPaths(payload.path, newPath);
-    await project.refreshTree();
-    await afterTreeMutation(payload.path, newPath);
-  } catch (e) {
-    createError.value = errorText(e);
-    renameError.value = errorText(e);
-  }
-}
-
-/**
- * 删 / 改名之后的项目状态收口（两条路共用）。
- *
- * 只有一件事要做，但**漏了就静默坏掉**：被动过的如果正是**根文件**，内存里的 `root_file`
- * 会指向一个不存在（或改名前）的路径 ⇒ 之后每次编译都失败，而且用户看不出为什么。
- * - 有手动覆盖（`settings.root_file` 非空）⇒ 走 `update_settings`：删 ⇒ 清覆盖（回到自动探测）；
- *   改名 ⇒ 覆盖改成新名字。后端在这一支里本来就会重算并同步内存 root_file。
- * - 没有覆盖（自动探测出来的根）⇒ 重开项目重探一次。
- *
- * 最后**补一次编译**：watch 在改名/删除那一刻已经触发过一次编译，而那次用的还是旧根（必然失败）
- * ⇒ 不补的话状态栏会一直停在「失败」，直到用户再敲一个字。
- *
- * ⚠ 比对用的是 `oldPath`（被动过之前的路径）：`root_file` 此刻还指向它。用新路径比会永远不成立
- * —— 真机验过，症状就是"改了根文件名之后编译一直失败"。
- */
-async function afterTreeMutation(oldPath: string, newPath: string | null) {
-  const p = project.project;
-  if (!p || !p.root_file) return;
-  if (!samePath(p.root_file, oldPath)) return;
-  if (settings.settings?.root_file) {
-    // 改覆盖：删 ⇒ 清（回到自动探测）、改名 ⇒ 换成新名字。`relativeToRoot` 失败会给空串，
-    // 那一刻**什么都不发**比发一个绝对路径更安全（后者会被后端拒，用户看不懂为什么）。
-    if (newPath) {
-      const rel = relativeToRoot(newPath);
-      if (!rel) {
-        createError.value = "文件已改名。它不再是编译用的根文件——请在「设置 → 项目」中重新指定";
-      } else {
-        await settings.update({ root_file: rel });
-      }
-    } else {
-      await settings.update({ root_file: null });
-    }
-    await project.syncProject();
-  } else {
-    await project.openProject(p.root);
-  }
-  try {
-    await ipc.compileNow();
-  } catch (e) {
-    // 删掉的若是唯一的根候选，此刻已经没有根文档了 —— 那是正常状态（状态栏会提示），不是错误
-    console.debug("根文件变动后的补编译没跑起来：", e);
-  }
-}
 
 /** 项目内绝对路径 → 相对路径（`update_settings` 只接受相对形态）。
  *
