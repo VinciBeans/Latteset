@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { BUNDLE, BUNDLE_ABS, CLI, LOGS, ROOT, SAMPLES } from "./bench-embedded-config.mjs";
 import { stats } from "./bench-util.mjs";
 import { rel, runCli } from "./bench-tools.mjs";
