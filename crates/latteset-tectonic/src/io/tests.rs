@@ -1,6 +1,8 @@
 //! io 层单元测试（模块拆分：自 io.rs 逐字外移，仍为 io 子模块故 `use super::*` 不变）。
 
     use super::*;
+    use std::sync::atomic::Ordering;
+    use tectonic_io_base::{IoProvider, OpenResult};
 
     fn io_with(digest: Option<&str>, cache: Option<PathBuf>) -> TectonicIo {
         TectonicIo::new(
