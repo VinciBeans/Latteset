@@ -49,23 +49,21 @@
 // 注意（沙箱）：不用管道捕获子进程输出（Node 管道 stdio 在受限模式下会 EPERM），
 // 统一把 stdout/stderr 重定向到文件再读；stdout 只有一份 JSON，stderr 是 tracing 日志。
 
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { hrtimeMs, r1, median, stats, dirStats, listTex } from "./bench-util.mjs";
+import { hrtimeMs, r1, median, dirStats, listTex } from "./bench-util.mjs";
 import { summarizeCondition } from "./bench-stats.mjs";
 import { renderMarkdown } from "./bench-markdown.mjs";
 import { HERE, ROOT, CLI, BENCH_ROOT, MANIFEST, PHASE3, TMPDIR, SAMPLES, DEBOUNCE_MS, PREVIEW_MS, OUT_JSON, OUT_MD, COMPARE, ALLOW_OVER_BUDGET, ALLOW_DRIFT, ONLY, SKIP, SKIP_REASON, BUNDLE, BUNDLE_ABS, CACHE, FORMATS, CONFIG, LOGS, TIER_ORDER, BUDGET, PROTOCOL, CONDITION_ORDER, ENV } from "./bench-embedded-config.mjs";
 import { rel, runCli } from "./bench-tools.mjs";
+import { measureFloor, sampleMachineLoad, machineInfo, cliInfo, bundleInfo } from "./bench-machine.mjs";
 
 // ---------------------------------------------------------------- 清理与编辑
 
@@ -230,114 +228,6 @@ function measureTier(tier, doCrossProject) {
     out.error = `cold-format 失败：${coldFails.map((r) => `exit=${r.exit_code} status=${r.status} failure=${r.failure}`).join("; ")}`;
   }
   return out;
-}
-
-// ---------------------------------------------------------------- 进程地板 / 机器信息
-
-function measureFloor(tierDir) {
-  const floorLogs = join(LOGS, "_floor");
-  mkdirSync(floorLogs, { recursive: true });
-  const run = (label, args) => {
-    const recs = [];
-    for (let i = 1; i <= SAMPLES; i++) {
-      const r = runCli(args, { logPrefix: join(floorLogs, `${label}-${i}`) });
-      recs.push({ index: i, wall_ms: r.wall_ms, exit_code: r.exit_code, ok: r.json ? r.json.ok : null });
-    }
-    return { samples: recs, wall_ms: stats(recs.map((x) => x.wall_ms)) };
-  };
-  return {
-    note: "进程地板：spawn→退出→JSON 可见的墙钟。help 是纯进程；settings/open 含建 Session + 打开项目 + 读设置。",
-    help: run("help", ["help"]),
-    settings: run("settings", ["--project", tierDir, "settings"]),
-    open: run("open", ["--project", tierDir, "open"]),
-  };
-}
-
-/** 机器负载采样（每档前后各一次；用 pwsh 一次性取 CPU 负载/空闲内存/进程数）。 */
-function sampleMachineLoad() {
-  const ps = spawnSync(
-    "pwsh",
-    [
-      "-NoProfile",
-      "-Command",
-      "$c=Get-CimInstance Win32_Processor; $o=Get-CimInstance Win32_OperatingSystem; " +
-        "[pscustomobject]@{cpu_load_pct=(($c | Measure-Object -Property LoadPercentage -Average).Average); " +
-        "free_mb=[math]::Round($o.FreePhysicalMemory/1KB,0); proc_count=(Get-Process).Count} | ConvertTo-Json -Compress",
-    ],
-    { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 30_000 }
-  );
-  try {
-    const o = JSON.parse(ps.stdout);
-    return { sampled_at: new Date().toISOString(), ...o };
-  } catch {
-    return null;
-  }
-}
-
-function machineInfo() {
-  const ps = spawnSync(
-    "pwsh",
-    [
-      "-NoProfile",
-      "-Command",
-      "$c=Get-CimInstance Win32_Processor; $o=Get-CimInstance Win32_OperatingSystem; " +
-        "[pscustomobject]@{cpu=$c.Name; cores=$c.NumberOfCores; logical=$c.NumberOfLogicalProcessors; " +
-        "ram_gb=[math]::Round($o.TotalVisibleMemorySize/1MB,2); os=$o.Caption; build=$o.BuildNumber} | ConvertTo-Json -Compress",
-    ],
-    { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 30_000 }
-  );
-  try {
-    return JSON.parse(ps.stdout);
-  } catch {
-    return null;
-  }
-}
-
-function cliInfo() {
-  const st = statSync(CLI);
-  const hash = createHash("sha256").update(readFileSync(CLI)).digest("hex");
-  const git = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  const dirty = spawnSync("git", ["status", "--porcelain", "--", "crates", "src-tauri", "src", "scripts", "docs"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  return {
-    path: rel(CLI),
-    bytes: st.size,
-    mtime: st.mtime.toISOString(),
-    sha256: hash,
-    git_head: (git.stdout || "").trim(),
-    product_code_dirty: (dirty.stdout || "").trim() ? (dirty.stdout || "").trim().split(/\r?\n/) : [],
-  };
-}
-
-function bundleInfo() {
-  const files = [];
-  const walk = (d) => {
-    for (const name of readdirSync(d)) {
-      const p = join(d, name);
-      const st = statSync(p);
-      if (st.isDirectory()) walk(p);
-      else files.push({ path: rel(p), bytes: st.size });
-    }
-  };
-  if (!existsSync(BUNDLE_ABS)) return { path: BUNDLE, exists: false };
-  walk(BUNDLE_ABS);
-  const sha = files.find((f) => f.path.endsWith("/SHA256SUM") || f.path === "SHA256SUM");
-  let digest = null;
-  if (sha) {
-    const body = readFileSync(join(ROOT, sha.path), "utf8").trim();
-    digest = /^[0-9a-f]{64}$/i.test(body) ? body.toLowerCase() : null;
-  }
-  return {
-    path: BUNDLE,
-    exists: true,
-    files: files.length,
-    bytes: files.reduce((a, f) => a + f.bytes, 0),
-    digest,
-    has_sha256sum: Boolean(sha),
-  };
 }
 
 // ---------------------------------------------------------------- 预算与复现比较
