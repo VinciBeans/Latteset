@@ -18,6 +18,7 @@ import { usePreviewNavigation } from "../composables/usePreviewNavigation";
 import { usePreviewGeometry, PAGE_WINDOW } from "../composables/usePreviewGeometry";
 import { usePreviewLoader } from "../composables/usePreviewLoader";
 import { usePreviewInteractions } from "../composables/usePreviewInteractions";
+import PreviewToolbar from "./PreviewToolbar.vue";
 
 const preview = usePreviewStore();
 const { inverse } = useSyncTex();
@@ -255,45 +256,16 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="preview-root">
-    <div class="preview-toolbar">
-      <button
-        class="zoom-btn"
-        title="缩小（Ctrl+滚轮）"
-        :disabled="scale <= SCALE_MIN"
-        @click="setScale(scale - 0.25)"
-      >−</button>
-      <span class="zoom-pct" title="当前缩放比">{{ Math.round(scale * 100) }}%</span>
-      <button
-        class="zoom-btn"
-        title="放大（Ctrl+滚轮）"
-        :disabled="scale >= SCALE_MAX"
-        @click="setScale(scale + 0.25)"
-      >+</button>
-      <span class="toolbar-sep" />
-      <button class="zoom-btn fit" title="适应宽度" @click="fitWidth">⤢ 适应宽度</button>
-      <span class="page-indicator" v-if="numPages > 0">
-        <input
-          class="page-input"
-          type="number"
-          :min="1"
-          :max="numPages"
-          :value="currentPageIdx"
-          :title="`跳转到页（1-${numPages}），回车或失焦跳转`"
-          @keydown.enter="onPageInput($event)"
-          @change="onPageInput($event)"
-        />
-        <span class="page-total">/ {{ numPages }}</span>
-      </span>
-      <!-- SyncTeX 提示（roadmap ⑤）：落到生成文件/同步不可用时的可见反馈，几秒后自动消失 -->
-      <span class="sync-note" v-if="preview.syncNote" :title="preview.syncNote">{{ preview.syncNote }}</span>
-      <!-- 编译中预览（roadmap ㉞）：屏幕上这份是**部分 PDF**，不是最终产物。只在真的收到帧时出现
-           （短编译不会走到这里），因此它同时就是这条能力的"能力位" -->
-      <span
-        class="live-preview"
-        v-if="preview.livePreview"
-        title="编译中：这是临时预览（目录/引用可能还没更新），编译结束后会被最终 PDF 取代"
-      >编译中预览 · {{ preview.livePreview.pages }} 页</span>
-    </div>
+    <PreviewToolbar
+      :scale="scale"
+      :scale-min="SCALE_MIN"
+      :scale-max="SCALE_MAX"
+      :num-pages="numPages"
+      :current-page-idx="currentPageIdx"
+      @zoom="(d) => setScale(scale + d)"
+      @fit="fitWidth"
+      @page-jump="onPageInput"
+    />
     <div ref="container" class="preview-pane" @scroll.passive="onScroll" @wheel="onWheel">
       <div v-if="!preview.displayPath" class="empty">
         <span class="empty-icon">📕</span>
