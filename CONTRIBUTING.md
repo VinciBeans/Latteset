@@ -68,6 +68,7 @@ CI 不再逢 push 必跑全量：`changes` job 按 PR 改动文件决定跑哪�
 补充说明：
 
 - **fail-safe 优先**：空 diff、改动 `.github/workflows/**` 自身、或出现任何未知文件类型 ⇒ 一律全量；非 PR 事件（tag 推送、手动触发）同样全量。
+- **代码规模核查**：轻量 `code-limits` job 运行 `scripts/check-code-limits.mjs`（具名函数 ≤100 行、模块 ≤300 行，违规退出码 1），与 Linux check 同档运行（纯文档 PR 跳过），结果并入 `ci-gate`。
 - **合并后不再重复全量**：`push: master` 触发已移除——PR CI 验证的就是同一代码树。上游依赖/环境漂移（如 2026-12 那次 GitLab 归档格式变更）由**每周定时巡检**（周一 02:00 北京时间 = 周日 18:00 UTC；全量）与手动 `workflow_dispatch` 兜底。
 - **并发取消**：同一 PR 推送新提交时，进行中的旧 CI run 会被自动取消，不排队白跑。
 - **rust-cache 只从 master 播种**：PR 上只恢复、不保存（rust-cache 的 `save-if` 仅 master）。PR 作用域缓存按 PR 隔离且每套约 1.1 GB，会挤掉仓库 10 GB 缓存配额里的 master 种子，导致后续所有 PR 冷编译（2026-12 实测 7 个已合并 PR 缓存约 9.5 GB，master 的 rust-cache 被 LRU 淘汰）。改动 `prefix-key` 或 `Cargo.lock` 后，需在 master 手动执行 `gh workflow run ci.yml --ref master`（或等下一次周巡检）重新播种。
