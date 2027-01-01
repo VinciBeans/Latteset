@@ -15,6 +15,7 @@ import { usePreviewStore } from "../stores/preview";
 import { useSyncTex } from "../composables/useSyncTex";
 import { useDraftLayer } from "../composables/useDraftLayer";
 import { usePreviewRenderer } from "../composables/usePreviewRenderer";
+import { usePreviewNavigation } from "../composables/usePreviewNavigation";
 import { usePreviewGeometry, PAGE_WINDOW } from "../composables/usePreviewGeometry";
 
 const preview = usePreviewStore();
@@ -135,94 +136,35 @@ const {
   renderStats,
 });
 
-/** 更新当前页（视口中心所在页），用于 fitWidth/高亮等。 */
-function updateCurrentPage() {
-  if (!doc || !numPages.value || !container.value) return;
-  const rect = container.value.getBoundingClientRect();
-  const mid = rect.top + rect.height / 2;
-  let best = 1;
-  let bestDist = Infinity;
-  for (let n = mountStart.value; n <= mountEnd.value; n++) {
-    const el = pageEls[n];
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    const d = Math.abs((r.top + r.bottom) / 2 - mid);
-    if (d < bestDist) {
-      bestDist = d;
-      best = n;
-    }
-  }
-  currentPageIdx.value = best;
-}
-
-/** 跳转到指定页（页码输入 / SyncTeX 正向的公共导航）：展开窗口 + 预热页高 + 渲染 + 居中滚动。
- *  关键：等待目标页（及窗口内）页高落定后再**瞬间定位**，一次到位（避免 smooth 中途布局变化跳不到位）。 */
-async function goToPage(n: number) {
-  if (!doc || !numPages.value) return;
-  n = Math.max(1, Math.min(n, numPages.value));
-  // 1. 挂载窗口包含目标页
-  if (n < mountStart.value || n > mountEnd.value) {
-    mountStart.value = Math.max(1, n - PAGE_WINDOW);
-    mountEnd.value = Math.min(numPages.value, n + PAGE_WINDOW);
-    await nextTick();
-  }
-  // 2. 预热窗口内页高（虚拟化下布局/滚动定位准确）
-  for (let p = mountStart.value; p <= mountEnd.value; p++) if (!pageH1[p]) await knowHeight(p);
-  // 3. 渲染目标页（renderPage 现返回 promise，await 等渲染完成、页高已记录）
-  if (renderedScale.get(n) !== scale.value) await renderPage(n);
-  await nextTick();
-  // 4. 居中滚动（瞬间定位）
-  const pageEl = pageEls[n];
-  const c = container.value;
-  if (pageEl && c) {
-    const pr = pageEl.getBoundingClientRect();
-    const cr = c.getBoundingClientRect();
-    c.scrollTop = c.scrollTop + (pr.top + pr.height / 2 - cr.top) - cr.height / 2;
-    c.scrollLeft = c.scrollLeft + (pr.left + pr.width / 2 - cr.left) - cr.width / 2;
-  }
-  updateCurrentPage();
-}
-
-/** 设置缩放：0.5–4，重绘视口页并尽量保持滚动位置。换缩放 → structuralEpoch++ 重建 canvas。 */
-async function setScale(next: number) {
-  const s = Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.round(next * 100) / 100));
-  if (Math.abs(s - scale.value) < 0.005) return;
-  const keep = container.value?.scrollTop ?? 0;
-  scale.value = s;
-  structuralEpoch.value++; // 缩放改变布局 → 重建 canvas（全新 2D context）
-  renderedScale.clear();
-  await cancelAllRenders();
-  if (doc) {
-    updateWindow(keep);
-    await nextTick();
-    renderNearViewport();
-    if (container.value) container.value.scrollTop = keep;
-    updateCurrentPage();
-  }
-}
-
-/** 适应宽度：按容器宽度计算缩放。 */
-async function fitWidth() {
-  if (!doc || !container.value) return;
-  const page = await doc.getPage(currentPageIdx.value);
-  const vp1 = page.getViewport({ scale: 1 });
-  const avail = Math.max(200, container.value.clientWidth - 40);
-  await setScale(avail / vp1.width);
-}
-
-/** 页码输入（Enter/change）：跳转到指定 PDF 页。 */
-function onPageInput(e: Event) {
-  const v = parseInt((e.target as HTMLInputElement).value, 10);
-  if (!v || isNaN(v)) return;
-  void goToPage(v);
-}
-
-/** Ctrl+滚轮缩放（拦截 webview 页面缩放）。 */
-function onWheel(e: WheelEvent) {
-  if (!e.ctrlKey) return;
-  e.preventDefault();
-  void setScale(scale.value + (e.deltaY < 0 ? 0.25 : -0.25));
-}
+// 导航层（v1）：当前页跟踪 / 跳页 / 缩放 / 页码输入——逐字外移为 usePreviewNavigation（模块拆分）。
+// 同名解构回组件，所有既有调用点（load/监听/模板）零改动。
+const {
+  updateCurrentPage,
+  setScale,
+  fitWidth,
+  onPageInput,
+  onWheel,
+} = usePreviewNavigation({
+  getDoc: () => doc,
+  scale,
+  numPages,
+  container,
+  pageEls,
+  pageH1,
+  mountStart,
+  mountEnd,
+  currentPageIdx,
+  structuralEpoch,
+  renderedScale,
+  SCALE_MIN,
+  SCALE_MAX,
+  PAGE_WINDOW,
+  knowHeight,
+  renderPage,
+  cancelAllRenders,
+  renderNearViewport,
+  updateWindow,
+});
 
 /**
  * 加载 PDF；带滚动恢复。同文件内容重载复用 DOM/页高，换文档才重建。
