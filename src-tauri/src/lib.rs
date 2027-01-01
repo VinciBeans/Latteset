@@ -189,7 +189,7 @@ fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::synctex_inverse,
             commands::settings::get_settings,
             commands::settings::update_settings,
-            commands::set_window_theme,
+            commands::theme::set_window_theme,
             commands::compile_math,
             commands::open_licenses,
         ])
